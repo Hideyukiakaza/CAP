@@ -31,7 +31,17 @@ run_one() {
     if [ $x86_compile_status -ne 0 ]; then
         actual_x86="COMPILE_ERROR: $(cat /tmp/cap_test_stderr_x86)"
     else
-        if [ -f "$stdin_file" ]; then
+        if [ "$base" = "100_window_nodisplay" ] || [ "$base" = "103_bars_nodisplay" ]; then
+            if ! command -v bwrap >/dev/null 2>&1; then
+                echo "ERROR: bwrap is required for isolated no-display tests" >&2
+                return 1
+            fi
+            stdout_x86="$(bwrap --ro-bind / / \
+                --tmpfs "/run/user/$(id -u)" \
+                --tmpfs /tmp/.X11-unix \
+                --dev-bind /dev /dev --proc /proc \
+                -- timeout 3 "$bin_x86" 2>/tmp/cap_test_stderr_x86)"
+        elif [ -f "$stdin_file" ]; then
             stdout_x86="$(timeout 3 "$bin_x86" < "$stdin_file" 2>/tmp/cap_test_stderr_x86)"
         else
             stdout_x86="$(timeout 3 "$bin_x86" 2>/tmp/cap_test_stderr_x86)"
@@ -91,7 +101,17 @@ EOF
     if [ $arm_compile_status -ne 0 ]; then
         actual_arm="COMPILE_ERROR: $(cat /tmp/cap_test_stderr_arm)"
     else
-        if [ -f "$stdin_file" ]; then
+        if [ "$base" = "100_window_nodisplay" ] || [ "$base" = "103_bars_nodisplay" ]; then
+            if ! command -v bwrap >/dev/null 2>&1; then
+                echo "ERROR: bwrap is required for isolated no-display tests" >&2
+                return 1
+            fi
+            stdout_arm="$(bwrap --ro-bind / / \
+                --tmpfs "/run/user/$(id -u)" \
+                --tmpfs /tmp/.X11-unix \
+                --dev-bind /dev /dev --proc /proc \
+                -- timeout 3 qemu-aarch64 "$bin_arm" 2>/tmp/cap_test_stderr_arm)"
+        elif [ -f "$stdin_file" ]; then
             stdout_arm="$(timeout 3 qemu-aarch64 "$bin_arm" < "$stdin_file" 2>/tmp/cap_test_stderr_arm)"
         else
             stdout_arm="$(timeout 3 qemu-aarch64 "$bin_arm" 2>/tmp/cap_test_stderr_arm)"

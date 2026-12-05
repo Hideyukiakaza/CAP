@@ -1,0 +1,18 @@
+fn main():
+    a = [1, 2, 3, 4, 5, 6]
+    print("printing array without f-string:")
+    print(a)
+    print(f"printing array with f-string:\n{a}")
+
+    nested = [[1, 2], [3, 4]]
+    print(f"{nested}")
+
+    d = {"x": 1}
+    print(f"{d}")
+
+    mixed = [1, "two", [3, 4]]
+    print(f"{mixed}")
+
+    name = "CAP"
+    print(f"hello {name}")
+    return 0

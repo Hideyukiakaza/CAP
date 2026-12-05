@@ -40,7 +40,8 @@ s_pop:               db "pop", 0
 section .text
 global x86_emit_program
 extern emit_byte, emit_dword, emit_qword, emit_bytes, patch_dword
-extern emit_x86_bars, emit_x86_window, emit_x86_iws, emit_x86_write, emit_x86_print_int, emit_x86_print_float, emit_x86_print_str, emit_x86_div_zero_trap, emit_x86_overflow_trap, emit_x86_alloc, emit_x86_free, emit_x86_input, emit_x86_type_mismatch_trap, emit_x86_format_int, emit_x86_oob_trap, emit_x86_print_list, emit_x86_dict_missing_trap, emit_x86_print_dict
+extern _stub_x86_format_value_call_int_off
+extern emit_x86_bars, emit_x86_window, emit_x86_iws, emit_x86_write, emit_x86_print_int, emit_x86_print_float, emit_x86_print_str, emit_x86_div_zero_trap, emit_x86_overflow_trap, emit_x86_alloc, emit_x86_free, emit_x86_input, emit_x86_type_mismatch_trap, emit_x86_format_int, emit_x86_format_value, emit_x86_oob_trap, emit_x86_print_list, emit_x86_dict_missing_trap, emit_x86_print_dict
 extern sym_init, add_symbol, add_symbol_type, find_symbol_entry, find_symbol_offset
 extern find_struct_decl, find_struct_field, resolve_field_access
 extern fn_sym_init, add_fn_symbol, find_fn_symbol
@@ -61,6 +62,7 @@ struc X86State
     .input_off:    resq 1
     .type_mismatch_off: resq 1
     .format_int_off: resq 1
+    .format_value_off: resq 1
     .oob_off:      resq 1
     .dict_missing_off: resq 1
     .write_off:        resq 1
@@ -233,6 +235,22 @@ x86_emit_program:
     mov [xstate + X86State.format_int_off], rax
     mov rdi, r13
     call emit_x86_format_int
+
+    mov rax, [r13 + 16]
+    mov [xstate + X86State.format_value_off], rax
+    mov rdi, r13
+    call emit_x86_format_value
+
+    ; Patch formatter's call to the integer-to-buffer helper.
+    mov rax, [xstate + X86State.format_int_off]
+    mov rcx, [xstate + X86State.format_value_off]
+    add rcx, _stub_x86_format_value_call_int_off + 5
+    sub rax, rcx
+    mov rdi, r13
+    mov rsi, [xstate + X86State.format_value_off]
+    add rsi, _stub_x86_format_value_call_int_off + 1
+    mov rdx, rax
+    call patch_dword
 
     ; Dynamically patch inter-stub call in _stub_x86_input calling _stub_x86_alloc.
     mov rax, [xstate + X86State.alloc_off]
@@ -3956,8 +3974,8 @@ x86_emit_expr:
     call emit_byte
     mov sil, 0xC7
     call emit_byte
-    mov esi, 256
-    call emit_dword          ; mov rdi, 256
+    mov esi, 4096
+    call emit_dword          ; mov rdi, 4096
 
     mov sil, 0xE8
     call emit_byte
@@ -3984,109 +4002,32 @@ x86_emit_expr:
     call x86_emit_expr        ; at runtime rax = val, rdx = tag
     pop rbx
 
-    ; Emit runtime check: cmp rdx, 3 (48 83 FA 03)
+    ; Append any interpolation value (scalar, string, list or dictionary)
+    ; using the recursive buffer formatter; it returns the updated cursor in rax.
     mov rdi, r13
-    mov sil, 0x48
-    call emit_byte
-    mov sil, 0x83
-    call emit_byte
-    mov sil, 0xFA
-    call emit_byte
-    mov sil, 0x03
-    call emit_byte
-
-    ; je .fstr_copy_str (74 0F)
-    mov sil, 0x74
-    call emit_byte
-    mov sil, 0x0F
-    call emit_byte
-
-.fstr_fmt_int:
-    mov rdi, r13
+    mov sil, 0x52
+    call emit_byte           ; push rdx (tag)
     mov sil, 0x5E
-    call emit_byte           ; pop rsi (curr_buf_ptr)
+    call emit_byte           ; pop rsi (tag)
+    mov sil, 0x5A
+    call emit_byte           ; pop rdx (current buffer cursor)
     mov sil, 0x48
     call emit_byte
     mov sil, 0x89
     call emit_byte
     mov sil, 0xC7
-    call emit_byte            ; mov rdi, rax (int val)
-
+    call emit_byte           ; mov rdi, rax (value)
     mov sil, 0xE8
     call emit_byte
-    mov rax, [xstate + X86State.format_int_off]
+    mov rax, [xstate + X86State.format_value_off]
     mov rcx, [r13 + 16]
     add rcx, 4
     sub rax, rcx
     mov esi, eax
-    call emit_dword          ; call format_int_off -> rax = len
-
+    call emit_dword          ; call format_value_off
     mov rdi, r13
-    mov sil, 0x48
-    call emit_byte
-    mov sil, 0x01
-    call emit_byte
-    mov sil, 0xC6
-    call emit_byte            ; add rsi, rax
-    mov sil, 0x56
-    call emit_byte            ; push rsi (updated curr_buf_ptr)
-
-    ; jmp .fstr_next (EB 15)
-    mov sil, 0xEB
-    call emit_byte
-    mov sil, 0x15
-    call emit_byte
-
-.fstr_copy_str:
-    mov rdi, r13
-    mov sil, 0x5F
-    call emit_byte           ; pop rdi (curr_buf_ptr)
-    mov sil, 0x48
-    call emit_byte
-    mov sil, 0x89
-    call emit_byte
-    mov sil, 0xC6
-    call emit_byte            ; mov rsi, rax (str_ptr)
-
-.c_loop:
-    mov rdi, r13
-    mov sil, 0x8A
-    call emit_byte
-    mov sil, 0x0E
-    call emit_byte            ; mov cl, [rsi]
-    mov sil, 0x84
-    call emit_byte
-    mov sil, 0xC9
-    call emit_byte            ; test cl, cl
-    mov sil, 0x74
-    call emit_byte
-    mov sil, 0x0A
-    call emit_byte            ; jz +10 (.c_done)
-    mov sil, 0x88
-    call emit_byte
-    mov sil, 0x0F
-    call emit_byte            ; mov [rdi], cl
-    mov sil, 0x48
-    call emit_byte
-    mov sil, 0xFF
-    call emit_byte
-    mov sil, 0xC6
-    call emit_byte            ; inc rsi
-    mov sil, 0x48
-    call emit_byte
-    mov sil, 0xFF
-    call emit_byte
-    mov sil, 0xC7
-    call emit_byte            ; inc rdi
-    mov sil, 0xEB
-    call emit_byte
-    mov sil, 0xF0
-    call emit_byte            ; jmp -16
-
-.c_done:
-    mov rdi, r13
-    mov sil, 0x57
-    call emit_byte            ; push rdi (updated curr_buf_ptr)
+    mov sil, 0x50
+    call emit_byte           ; push updated cursor (rax)
 
 .fstr_next:
     mov rbx, [rbx + ASTNode.next]
