@@ -18,7 +18,10 @@ default rel
 %include "src/codegen/target.inc"
 
 section .text
-global emit_x86_bars, emit_x86_window, emit_x86_iws, emit_x86_write, emit_x86_print_int, emit_x86_print_float, emit_x86_print_str, emit_x86_div_zero_trap, emit_x86_overflow_trap, emit_x86_alloc, emit_x86_free, emit_x86_input, emit_x86_type_mismatch_trap, emit_x86_format_int, emit_x86_oob_trap, emit_x86_print_list, emit_x86_dict_missing_trap, emit_x86_print_dict
+global emit_x86_bars, emit_x86_window, emit_x86_iws, emit_x86_write, emit_x86_print_int, emit_x86_print_float, emit_x86_print_str, emit_x86_div_zero_trap, emit_x86_overflow_trap, emit_x86_alloc, emit_x86_free, emit_x86_input, emit_x86_type_mismatch_trap, emit_x86_format_int, emit_x86_format_value, emit_x86_oob_trap, emit_x86_print_list, emit_x86_dict_missing_trap, emit_x86_print_dict
+global _stub_x86_format_value_call_int_off
+global _stub_arm_format_value_call_int_off
+global emit_arm_format_value
 global emit_arm_bars, emit_arm_window, emit_arm_iws, emit_arm_write, emit_arm_print_int, emit_arm_print_float, emit_arm_print_str, emit_arm_div_zero_trap, emit_arm_overflow_trap, emit_arm_alloc, emit_arm_free, emit_arm_input, emit_arm_type_mismatch_trap, emit_arm_format_int, emit_arm_oob_trap, emit_arm_print_list, emit_arm_dict_missing_trap, emit_arm_print_dict
 extern emit_bytes
 
@@ -318,6 +321,19 @@ emit_x86_format_int:
     ret
 
 
+emit_x86_format_value:
+    push rbp
+    mov rbp, rsp
+    push r12
+    mov r12, rdi
+    lea rsi, [rel _stub_x86_format_value]
+    mov rdx, _stub_x86_format_value_end - _stub_x86_format_value
+    mov rdi, r12
+    call emit_bytes
+    pop r12
+    pop rbp
+    ret
+
 emit_x86_alloc:
     push rbp
     mov rbp, rsp
@@ -450,6 +466,19 @@ emit_arm_print_str:
     db 0xC0, 0x03, 0x5F, 0xD6
 .bytes_arm_ps_end:
 
+
+emit_arm_format_value:
+    push rbp
+    mov rbp, rsp
+    push r12
+    mov r12, rdi
+    lea rsi, [rel stub_arm_format_value_bytes]
+    mov rdx, stub_arm_format_value_bytes_end - stub_arm_format_value_bytes
+    mov rdi, r12
+    call emit_bytes
+    pop r12
+    pop rbp
+    ret
 
 emit_arm_format_int:
     push rbp
@@ -1019,6 +1048,205 @@ _stub_x86_print_str:
     ret
 _stub_x86_print_str_end:
 
+
+
+; rdi=value, rsi=tag, rdx=destination; returns rax=next destination.
+; Tags: 1=int, 2=float (current runtime's integer fallback), 3=string,
+; 4=list, 5=dict.  The helper never writes to stdout.
+
+stub_arm_format_value_bytes:
+    db 0xFD, 0x7B, 0xBC, 0xA9, 0xFD, 0x03, 0x00, 0x91, 0xF3, 0x53, 0x01, 0xA9, 0xF5, 0x5B, 0x02, 0xA9
+    db 0xF7, 0x63, 0x03, 0xA9, 0xF3, 0x03, 0x00, 0xAA, 0xF4, 0x03, 0x01, 0xAA, 0xF7, 0x03, 0x02, 0xAA
+    db 0x9F, 0x0E, 0x00, 0xF1, 0x80, 0x01, 0x00, 0x54, 0x9F, 0x36, 0x00, 0xF1, 0xE0, 0x01, 0x00, 0x54
+    db 0x9F, 0x12, 0x00, 0xF1, 0xE0, 0x02, 0x00, 0x54, 0x9F, 0x16, 0x00, 0xF1, 0x00, 0x06, 0x00, 0x54
+    db 0xE0, 0x03, 0x13, 0xAA, 0xE1, 0x03, 0x17, 0xAA, 0x00, 0x00, 0x00, 0x94, 0xF7, 0x02, 0x00, 0x8B
+    db 0x52, 0x00, 0x00, 0x14, 0xF8, 0x03, 0x13, 0xAA, 0x0A, 0x17, 0x40, 0x38, 0xEA, 0x09, 0x00, 0x34
+    db 0xEA, 0x16, 0x00, 0x38, 0xFD, 0xFF, 0xFF, 0x17, 0x4A, 0x04, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38
+    db 0xF8, 0x03, 0x13, 0xAA, 0x0A, 0x17, 0x40, 0x38, 0x6A, 0x00, 0x00, 0x34, 0xEA, 0x16, 0x00, 0x38
+    db 0xFD, 0xFF, 0xFF, 0x17, 0x4A, 0x04, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38, 0x43, 0x00, 0x00, 0x14
+    db 0x6A, 0x0B, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38, 0xD3, 0x02, 0x00, 0xB4, 0x76, 0x02, 0x40, 0xF9
+    db 0x15, 0x00, 0x80, 0xD2, 0xBF, 0x02, 0x16, 0xEB, 0x42, 0x02, 0x00, 0x54, 0xB5, 0x00, 0x00, 0xB4
+    db 0x8A, 0x05, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38, 0x0A, 0x04, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38
+    db 0x78, 0x12, 0x15, 0x8B, 0x18, 0x43, 0x00, 0x91, 0x00, 0x03, 0x40, 0xF9, 0x01, 0x07, 0x40, 0xF9
+    db 0x3F, 0x0C, 0x00, 0xF1, 0x41, 0x00, 0x00, 0x54, 0xA1, 0x01, 0x80, 0xD2, 0xE2, 0x03, 0x17, 0xAA
+    db 0xC8, 0xFF, 0xFF, 0x97, 0xF7, 0x03, 0x00, 0xAA, 0xB5, 0x06, 0x00, 0x91, 0xEE, 0xFF, 0xFF, 0x17
+    db 0xAA, 0x0B, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38, 0x28, 0x00, 0x00, 0x14, 0x6A, 0x0F, 0x80, 0x52
+    db 0xEA, 0x16, 0x00, 0x38, 0x73, 0x04, 0x00, 0xB4, 0x76, 0x02, 0x40, 0xF9, 0x15, 0x00, 0x80, 0xD2
+    db 0xBF, 0x02, 0x16, 0xEB, 0xE2, 0x03, 0x00, 0x54, 0xB5, 0x00, 0x00, 0xB4, 0x8A, 0x05, 0x80, 0x52
+    db 0xEA, 0x16, 0x00, 0x38, 0x0A, 0x04, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38, 0x78, 0x16, 0x15, 0x8B
+    db 0x18, 0x43, 0x00, 0x91, 0x4A, 0x04, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38, 0x0B, 0x03, 0x40, 0xF9
+    db 0x6A, 0x15, 0x40, 0x38, 0x6A, 0x00, 0x00, 0x34, 0xEA, 0x16, 0x00, 0x38, 0xFD, 0xFF, 0xFF, 0x17
+    db 0x4A, 0x04, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38, 0x4A, 0x07, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38
+    db 0x0A, 0x04, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38, 0x00, 0x0B, 0x40, 0xF9, 0x01, 0x0F, 0x40, 0xF9
+    db 0x3F, 0x0C, 0x00, 0xF1, 0x41, 0x00, 0x00, 0x54, 0xA1, 0x01, 0x80, 0xD2, 0xE2, 0x03, 0x17, 0xAA
+    db 0xA0, 0xFF, 0xFF, 0x97, 0xF7, 0x03, 0x00, 0xAA, 0xB5, 0x06, 0x00, 0x91, 0xE1, 0xFF, 0xFF, 0x17
+    db 0xAA, 0x0F, 0x80, 0x52, 0xEA, 0x16, 0x00, 0x38, 0xE0, 0x03, 0x17, 0xAA, 0xF7, 0x63, 0x43, 0xA9
+    db 0xF5, 0x5B, 0x42, 0xA9, 0xF3, 0x53, 0x41, 0xA9, 0xFD, 0x7B, 0xC4, 0xA8, 0xC0, 0x03, 0x5F, 0xD6
+stub_arm_format_value_bytes_end:
+_stub_arm_format_value_call_int_off equ 0x48
+
+_stub_x86_format_value:
+.fv_self:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8                ; align stack before helper/recursive calls
+    mov r12, rdi              ; value / collection pointer
+    mov r13, rsi              ; tag
+    mov r15, rdx              ; destination cursor
+
+    cmp r13, 3
+    je .fv_string_plain
+    cmp r13, 13               ; internal tag: quote strings inside collections
+    je .fv_string_quoted
+    cmp r13, 4
+    je .fv_list
+    cmp r13, 5
+    je .fv_dict
+    mov rdi, r12
+    mov rsi, r15
+.fv_call_int:
+    call _stub_x86_format_int
+_stub_x86_format_value_call_int_off equ .fv_call_int - _stub_x86_format_value
+    add r15, rax
+    jmp .fv_done
+
+.fv_string_plain:
+    mov rbx, r12
+.fv_string_loop:
+    mov al, [rbx]
+    test al, al
+    jz .fv_string_end
+    mov [r15], al
+    inc rbx
+    inc r15
+    jmp .fv_string_loop
+.fv_string_end:
+    jmp .fv_done
+
+.fv_string_quoted:
+    mov byte [r15], '"'
+    inc r15
+    mov rbx, r12
+.fv_string_quoted_loop:
+    mov al, [rbx]
+    test al, al
+    jz .fv_string_quoted_end
+    mov [r15], al
+    inc rbx
+    inc r15
+    jmp .fv_string_quoted_loop
+.fv_string_quoted_end:
+    mov byte [r15], '"'
+    inc r15
+    jmp .fv_done
+
+.fv_list:
+    mov byte [r15], '['
+    inc r15
+    test r12, r12
+    jz .fv_list_end
+    mov r14, [r12]            ; element count
+    xor rbx, rbx              ; index
+.fv_list_loop:
+    cmp rbx, r14
+    jae .fv_list_end
+    test rbx, rbx
+    jz .fv_list_item
+    mov word [r15], 0x202C    ; ", "
+    add r15, 2
+.fv_list_item:
+    mov rdi, rbx
+    shl rdi, 4
+    add rdi, r12
+    add rdi, 16
+    mov rsi, [rdi + 8]
+    cmp rsi, 3
+    jne .fv_list_tag_ready
+    mov rsi, 13
+.fv_list_tag_ready:
+    mov rdi, [rdi]
+    mov rdx, r15
+    ; Keep index/count/collection in callee-saved registers across recursion.
+    call .fv_self
+    mov r15, rax
+    inc rbx
+    jmp .fv_list_loop
+.fv_list_end:
+    mov byte [r15], ']'
+    inc r15
+    jmp .fv_done
+
+.fv_dict:
+    mov byte [r15], '{'
+    inc r15
+    test r12, r12
+    jz .fv_dict_end
+    mov r14, [r12]
+    xor rbx, rbx
+.fv_dict_loop:
+    cmp rbx, r14
+    jae .fv_dict_end
+    test rbx, rbx
+    jz .fv_dict_key
+    mov word [r15], 0x202C
+    add r15, 2
+.fv_dict_key:
+    mov byte [r15], '"'
+    inc r15
+    mov rsi, rbx
+    shl rsi, 5
+    add rsi, r12
+    add rsi, 16
+    mov rdi, [rsi]
+    mov r13, rsi
+.fv_dict_key_loop:
+    mov al, [rdi]
+    test al, al
+    jz .fv_dict_key_end
+    mov [r15], al
+    inc rdi
+    inc r15
+    jmp .fv_dict_key_loop
+.fv_dict_key_end:
+    mov byte [r15], '"'
+    mov word [r15 + 1], 0x203A ; ": "
+    add r15, 3
+    mov rdi, [r13 + 16]
+    mov rsi, [r13 + 24]
+    cmp rsi, 3
+    jne .fv_dict_tag_ready
+    mov rsi, 13
+.fv_dict_tag_ready:
+    mov rdx, r15
+    call .fv_self
+    mov r15, rax
+    ; Recover index from entry address (entry offset is 16 + index*32).
+    mov rbx, r13
+    sub rbx, r12
+    sub rbx, 16
+    shr rbx, 5
+    inc rbx
+    jmp .fv_dict_loop
+.fv_dict_end:
+    mov byte [r15], '}'
+    inc r15
+
+.fv_done:
+    mov rax, r15
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+_stub_x86_format_value_end:
 
 _stub_x86_print_list:
     push rbp
@@ -2401,10 +2629,22 @@ _stub_x86_window:
     push r13
     push r14
     push r15
-    sub rsp, 4096
+    sub rsp, 65536
 
     mov r12, rdi             ; width
     mov r13, rsi             ; height
+
+    ; Ignore SIGPIPE so failed socket writes return EPIPE.
+    mov qword [rsp + 2080], 1
+    mov qword [rsp + 2088], 0
+    mov qword [rsp + 2096], 0
+    mov qword [rsp + 2104], 0
+    mov edi, 13
+    lea rsi, [rsp + 2080]
+    xor edx, edx
+    mov r10d, 8
+    mov eax, 13
+    syscall
 
     ; --- TRY WAYLAND FIRST ---
     mov rax, 102             ; sys_getuid
@@ -2530,100 +2770,415 @@ _stub_x86_window:
     test rax, rax
     js .close_no_display
 
+    ; ---- X11 authentication: locate MIT-MAGIC-COOKIE-1 for display :0 ----
+    ; Scratch map (frame is 64 KiB): cookie @3072 (flag @3068), path @3100,
+    ; Xauthority file buffer @4096..36863 (also reused for the setup reply),
+    ; environ buffer @40960..57343, built Xauthority path @57344.
+    mov dword [rsp + 3068], 0
+    mov byte [rsp + 3100], 47
+    mov byte [rsp + 3101], 112
+    mov byte [rsp + 3102], 114
+    mov byte [rsp + 3103], 111
+    mov byte [rsp + 3104], 99
+    mov byte [rsp + 3105], 47
+    mov byte [rsp + 3106], 115
+    mov byte [rsp + 3107], 101
+    mov byte [rsp + 3108], 108
+    mov byte [rsp + 3109], 102
+    mov byte [rsp + 3110], 47
+    mov byte [rsp + 3111], 101
+    mov byte [rsp + 3112], 110
+    mov byte [rsp + 3113], 118
+    mov byte [rsp + 3114], 105
+    mov byte [rsp + 3115], 114
+    mov byte [rsp + 3116], 111
+    mov byte [rsp + 3117], 110
+    mov byte [rsp + 3118], 0
+    lea rdi, [rsp + 3100]
+    xor esi, esi
+    xor edx, edx
+    mov eax, 2               ; sys_open("/proc/self/environ")
+    syscall
+    test rax, rax
+    js .xa_done
+    mov r15, rax
+    xor r9d, r9d
+.xa_env_rd:
+    mov rdx, 16383
+    sub rdx, r9
+    jle .xa_env_eof
+    lea rsi, [rsp + r9 + 40960]
+    mov rdi, r15
+    xor eax, eax             ; sys_read
+    syscall
+    test rax, rax
+    jle .xa_env_eof
+    add r9, rax
+    jmp .xa_env_rd
+.xa_env_eof:
+    mov rdi, r15
+    mov eax, 3               ; sys_close
+    syscall
+    lea rax, [rsp + r9 + 40960]
+    mov byte [rax], 0
+    mov byte [rax + 1], 0
+    xor r10d, r10d           ; r10 = XAUTHORITY value
+    xor r11d, r11d           ; r11 = HOME value
+    lea rsi, [rsp + 40960]
+    lea r8, [rsp + r9 + 40960]
+.xa_scan:
+    cmp rsi, r8
+    jae .xa_scan_done
+    cmp dword [rsi], 0x54554158        ; "XAUT"
+    jne .xa_chk_home
+    cmp dword [rsi + 4], 0x49524F48    ; "HORI"
+    jne .xa_chk_home
+    cmp word [rsi + 8], 0x5954         ; "TY"
+    jne .xa_chk_home
+    cmp byte [rsi + 10], '='
+    jne .xa_chk_home
+    lea r10, [rsi + 11]
+    jmp .xa_next
+.xa_chk_home:
+    cmp dword [rsi], 0x454D4F48        ; "HOME"
+    jne .xa_next
+    cmp byte [rsi + 4], '='
+    jne .xa_next
+    lea r11, [rsi + 5]
+.xa_next:
+    cmp byte [rsi], 0
+    je .xa_adv
+    inc rsi
+    jmp .xa_next
+.xa_adv:
+    inc rsi
+    jmp .xa_scan
+.xa_scan_done:
+    lea rdi, [rsp + 57344]
+    lea r9, [rsp + 57344 + 4000]     ; path length bound
+    test r10, r10
+    jnz .xa_cp_env_start
+    test r11, r11
+    jz .xa_done
+    mov rsi, r11
+.xa_cp_home:
+    mov al, [rsi]
+    test al, al
+    jz .xa_home_sfx
+    cmp rdi, r9
+    jae .xa_done
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    jmp .xa_cp_home
+.xa_home_sfx:
+    mov byte [rdi + 0], 47
+    mov byte [rdi + 1], 46
+    mov byte [rdi + 2], 88
+    mov byte [rdi + 3], 97
+    mov byte [rdi + 4], 117
+    mov byte [rdi + 5], 116
+    mov byte [rdi + 6], 104
+    mov byte [rdi + 7], 111
+    mov byte [rdi + 8], 114
+    mov byte [rdi + 9], 105
+    mov byte [rdi + 10], 116
+    mov byte [rdi + 11], 121
+    mov byte [rdi + 12], 0
+    jmp .xa_open
+.xa_cp_env_start:
+    mov rsi, r10
+.xa_cp_env:
+    mov al, [rsi]
+    cmp rdi, r9
+    jae .xa_done
+    mov [rdi], al
+    test al, al
+    jz .xa_open
+    inc rsi
+    inc rdi
+    jmp .xa_cp_env
+.xa_open:
+    lea rdi, [rsp + 57344]
+    xor esi, esi
+    xor edx, edx
+    mov eax, 2               ; sys_open(Xauthority)
+    syscall
+    test rax, rax
+    js .xa_done
+    mov r15, rax
+    xor r9d, r9d
+.xa_file_rd:
+    mov rdx, 32767
+    sub rdx, r9
+    jle .xa_file_eof
+    lea rsi, [rsp + r9 + 4096]
+    mov rdi, r15
+    xor eax, eax
+    syscall
+    test rax, rax
+    jle .xa_file_eof
+    add r9, rax
+    jmp .xa_file_rd
+.xa_file_eof:
+    mov rdi, r15
+    mov eax, 3
+    syscall
+    lea rsi, [rsp + 4096]
+    lea r8, [rsi + r9]
+.xa_ent:
+    lea rax, [rsi + 2]
+    cmp rax, r8
+    ja .xa_done
+    movzx r10d, word [rsi]   ; family (big-endian)
+    rol r10w, 8
+    add rsi, 2
+    ; address
+    lea rax, [rsi + 2]
+    cmp rax, r8
+    ja .xa_done
+    movzx eax, word [rsi]
+    rol ax, 8
+    add rsi, 2
+    lea rdx, [rsi + rax]
+    cmp rdx, r8
+    ja .xa_done
+    mov rsi, rdx
+    ; display number
+    lea rax, [rsi + 2]
+    cmp rax, r8
+    ja .xa_done
+    movzx ecx, word [rsi]
+    rol cx, 8
+    add rsi, 2
+    lea rdx, [rsi + rcx]
+    cmp rdx, r8
+    ja .xa_done
+    mov rbx, rsi             ; number ptr
+    mov rsi, rdx
+    ; auth name
+    lea rax, [rsi + 2]
+    cmp rax, r8
+    ja .xa_done
+    movzx r11d, word [rsi]
+    rol r11w, 8
+    add rsi, 2
+    lea rdx, [rsi + r11]
+    cmp rdx, r8
+    ja .xa_done
+    mov r9, rsi              ; name ptr
+    mov rsi, rdx
+    ; auth data
+    lea rax, [rsi + 2]
+    cmp rax, r8
+    ja .xa_done
+    movzx edx, word [rsi]
+    rol dx, 8
+    add rsi, 2
+    lea rax, [rsi + rdx]
+    cmp rax, r8
+    ja .xa_done
+    ; rsi = data ptr, rdx = data len, rax = next entry
+    cmp r10d, 256            ; FamilyLocal
+    je .xa_fam_ok
+    cmp r10d, 0xFFFF         ; FamilyWild
+    jne .xa_skip
+.xa_fam_ok:
+    cmp rdx, 16
+    jne .xa_skip
+    cmp r11d, 18
+    jne .xa_skip
+    test rcx, rcx
+    jz .xa_num_ok
+    cmp rcx, 1
+    jne .xa_skip
+    cmp byte [rbx], '0'
+    jne .xa_skip
+.xa_num_ok:
+    mov rdi, 0x4947414d2d54494d
+    cmp [r9], rdi
+    jne .xa_skip
+    mov rdi, 0x45494b4f4f432d43
+    cmp [r9 + 8], rdi
+    jne .xa_skip
+    cmp word [r9 + 16], 0x312D         ; "-1"
+    jne .xa_skip
+    mov rdi, [rsi]
+    mov [rsp + 3072], rdi
+    mov rdi, [rsi + 8]
+    mov [rsp + 3080], rdi
+    mov dword [rsp + 3068], 1
+    jmp .xa_done
+.xa_skip:
+    mov rsi, rax
+    jmp .xa_ent
+
+.xa_done:
+    ; ---- connection setup request (with cookie when one was found) ----
     mov dword [rsp], 0x000B006C
     mov dword [rsp + 4], 0
     mov dword [rsp + 8], 0
-
-    mov rdx, 12
+    mov edx, 12
+    cmp dword [rsp + 3068], 0
+    je .x_send_setup
+    mov word [rsp + 6], 18
+    mov word [rsp + 8], 16
+    mov rax, 0x4947414d2d54494d
+    mov [rsp + 12], rax
+    mov rax, 0x45494b4f4f432d43
+    mov [rsp + 20], rax
+    mov dword [rsp + 28], 0x0000312D   ; "-1" + 2 pad bytes
+    mov rax, [rsp + 3072]
+    mov [rsp + 32], rax
+    mov rax, [rsp + 3080]
+    mov [rsp + 40], rax
+    mov edx, 48
+.x_send_setup:
     mov rsi, rsp
     mov rdi, r14
-    mov rax, 1               ; sys_write
-    syscall
+    call .x11_write_all
+    test rax, rax
+    js .close_no_display
 
-    mov rdx, 8
-    mov rsi, rsp
+    ; ---- setup reply: 8-byte header, then additional-length * 4 bytes ----
+    lea rsi, [rsp + 3200]
+    mov edx, 8
     mov rdi, r14
-    mov rax, 0               ; sys_read
-    syscall
-
-    cmp rax, 8
-    jl .close_no_display
-
-    cmp byte [rsp], 1        ; status == 1 Success
+    call .x11_read_all
+    test rax, rax
+    js .close_no_display
+    cmp byte [rsp + 3200], 1           ; status == Success
     jne .close_no_display
-
-    movzx r15, word [rsp + 6]
-    shl r15, 2
-
-    mov rdx, r15
-    mov rsi, rsp
+    movzx r15d, word [rsp + 3206]
+    shl r15d, 2                        ; r15 = reply body length
+    cmp r15d, 32768
+    ja .close_no_display
+    lea rsi, [rsp + 4096]
+    mov edx, r15d
     mov rdi, r14
-    mov rax, 0               ; sys_read
-    syscall
+    call .x11_read_all
+    test rax, rax
+    js .close_no_display
 
-    mov ebx, dword [rsp + 4] ; rbx = resource_id_base
-    inc ebx                  ; window_id = resource_id_base + 1
-
-    movzx ecx, word [rsp + 16] ; vendor_length
+    ; Body layout: +4 resource-id-base, +16 vendor length, +21 number of
+    ; formats, fixed part is 32 bytes, then vendor (padded), formats (8 each),
+    ; then the first SCREEN.
+    mov ebx, dword [rsp + 4096 + 4]
+    inc ebx                            ; window id = resource_id_base + 1
+    movzx ecx, word [rsp + 4096 + 16]
     add ecx, 3
     and ecx, -4
-    movzx eax, byte [rsp + 21] ; num_formats
+    movzx eax, byte [rsp + 4096 + 21]
     shl eax, 3
     add ecx, eax
-    add ecx, 24              ; offset to Screen 0
+    add ecx, 32                        ; offset of SCREEN 0 in the body
+    lea eax, [rcx + 36]
+    cmp eax, r15d
+    ja .close_no_display
+    lea rsi, [rsp + rcx + 4096]
+    mov r8d, dword [rsi]               ; root window
+    mov r9d, dword [rsi + 32]          ; root visual
 
-    lea rsi, [rsp + rcx]     ; rsi = &Screen0
-    mov r8d, dword [rsi]     ; r8d = root_window_id
-    mov r9d, dword [rsi + 32]; r9d = root_visual_id at offset 32
-
-    mov dword [rsp], 0x00090001
+    mov dword [rsp], 0x00090001        ; CreateWindow, 9 words
     mov dword [rsp + 4], ebx
     mov dword [rsp + 8], r8d
     mov dword [rsp + 12], 0
     mov eax, r13d
     shl eax, 16
     or eax, r12d
-    mov dword [rsp + 16], eax   ; width | (height << 16)
+    mov dword [rsp + 16], eax
     mov dword [rsp + 20], 1
     mov dword [rsp + 24], r9d
     mov dword [rsp + 28], 2
     mov dword [rsp + 32], 0x00FFFFFF
-
-    mov rdx, 36
+    mov edx, 36
     mov rsi, rsp
     mov rdi, r14
-    mov rax, 1               ; sys_write
-    syscall
+    call .x11_write_all
 
-    mov dword [rsp], 0x00020008
+    mov dword [rsp], 0x00020008        ; MapWindow
     mov dword [rsp + 4], ebx
-
-    mov rdx, 8
+    mov edx, 8
     mov rsi, rsp
     mov rdi, r14
-    mov rax, 1               ; sys_write
+    call .x11_write_all
+
+    ; give the server up to 150 ms to report a protocol error
+    mov dword [rsp + 2016], r14d
+    mov word [rsp + 2020], 1
+    mov word [rsp + 2022], 0
+    lea rdi, [rsp + 2016]
+    mov esi, 1
+    mov edx, 150
+    mov eax, 7               ; sys_poll
     syscall
 
     xor r9, r9
     xor r8, r8
-    mov r10, 0x40
+    mov r10, 0x40            ; MSG_DONTWAIT
     mov rdx, 32
     mov rsi, rsp
     mov rdi, r14
     mov rax, 45              ; sys_recvfrom
     syscall
-
     cmp rax, 1
     jl .win_do_sleep
-    cmp byte [rsp], 0
+    cmp byte [rsp], 0        ; 0 == X protocol error
     je .close_no_display
     jmp .win_do_sleep
+
+; rdi = fd, rsi = buffer, rdx = length; rax = 0 on success, -1 on failure
+.x11_write_all:
+    test rdx, rdx
+    jz .xwa_ok
+    mov eax, 1
+    syscall
+    test rax, rax
+    jle .xwa_fail
+    add rsi, rax
+    sub rdx, rax
+    jmp .x11_write_all
+.xwa_ok:
+    xor eax, eax
+    ret
+.xwa_fail:
+    mov rax, -1
+    ret
+
+.x11_read_all:
+    test rdx, rdx
+    jz .xra_ok
+    xor eax, eax
+    syscall
+    test rax, rax
+    jle .xra_fail
+    add rsi, rax
+    sub rdx, rax
+    jmp .x11_read_all
+.xra_ok:
+    xor eax, eax
+    ret
+.xra_fail:
+    mov rax, -1
+    ret
 
 .wl_handshake:
     ; STEP 1: Send wl_display.get_registry (Obj 1, Opcode 1, new_id = 2)
     mov dword [rsp], 1       ; Obj ID 1
     mov dword [rsp + 4], 0x000C0001 ; Req len 12, Opcode 1
     mov dword [rsp + 8], 2   ; Registry ID 2
+    mov rdx, 12
+    mov rsi, rsp
+    mov rdi, r14
+    mov rax, 1               ; sys_write
+    syscall
+
+    ; libwayland requires client object ids to be allocated without gaps.
+    ; Ids 1 (display) and 2 (registry) are taken, and the binds below start
+    ; at 4, so allocate id 3 with a harmless wl_display.sync (wl_callback).
+    mov dword [rsp], 1       ; Obj ID 1 (wl_display)
+    mov dword [rsp + 4], 0x000C0000 ; len 12, opcode 0 (sync)
+    mov dword [rsp + 8], 3   ; new_id = 3 (wl_callback)
     mov rdx, 12
     mov rsi, rsp
     mov rdi, r14
@@ -2639,6 +3194,7 @@ _stub_x86_window:
     mov dword [rsp + 2032], 0
     mov dword [rsp + 2036], 0
     mov dword [rsp + 2040], 0
+    mov dword [rsp + 2044], 0 ; optional decoration global
     mov qword [rsp + 2048], 0
     mov qword [rsp + 2056], 0
 
@@ -2693,6 +3249,16 @@ _stub_x86_window:
     mov rax, qword [rsp + 520]
     mov qword [rsp + 2056], rax
 
+    cmp ebx, 3
+    jne .wl_check_registry_sender
+    cmp ecx, 0
+    jne .check_globals_done
+    cmp dword [rsp + 2040], 12
+    jne .check_globals_done
+    mov dword [rsp + 2036], 1
+    jmp .check_globals_done
+
+.wl_check_registry_sender:
     cmp ebx, 1
     jne .chk_reg_evt
     cmp ecx, 0
@@ -2736,14 +3302,35 @@ _stub_x86_window:
 .chk_xdg:
     ; xdg_wm_base len is 12
     cmp r8d, 12
-    jne .check_globals_done
+    jne .chk_decoration
     cmp dword [r9], 0x5F676478 ; "xdg_"
-    jne .check_globals_done
+    jne .chk_decoration
     cmp dword [r9 + 4], 0x625F6D77 ; "wm_b"
-    jne .check_globals_done
+    jne .chk_decoration
     cmp dword [r9 + 8], 0x00657361 ; ase_nul
-    jne .check_globals_done
+    jne .chk_decoration
     mov r15d, eax               ; xdg_wm_base_id = name
+    jmp .check_globals_done
+
+.chk_decoration:
+    ; Optional zxdg_decoration_manager_v1 (string length 27 incl. NUL).
+    cmp r8d, 27
+    jne .check_globals_done
+    cmp dword [r9], 0x6764787A ; "zxdg"
+    jne .check_globals_done
+    cmp dword [r9 + 4], 0x6365645F ; "_dec"
+    jne .check_globals_done
+    cmp dword [r9 + 8], 0x7461726F ; "orat"
+    jne .check_globals_done
+    cmp dword [r9 + 12], 0x5F6E6F69 ; "ion_"
+    jne .check_globals_done
+    cmp dword [r9 + 16], 0x616E616D ; "mana"
+    jne .check_globals_done
+    cmp dword [r9 + 20], 0x5F726567 ; "ger_"
+    jne .check_globals_done
+    cmp word [r9 + 24], 0x3176 ; "v1"
+    jne .check_globals_done
+    mov dword [rsp + 2044], eax ; save optional global name
 
 .check_globals_done:
     test r12d, r12d
@@ -2752,8 +3339,12 @@ _stub_x86_window:
     jz .wl_read_globals_loop
     test r15d, r15d
     jz .wl_read_globals_loop
+    cmp dword [rsp + 2036], 1
+    jne .wl_read_globals_loop
 
 .wl_globals_done:
+    cmp dword [rsp + 2036], 1
+    jne .err_missing_global
     test r12d, r12d
     jz .err_missing_global
     test r13d, r13d
@@ -2763,28 +3354,13 @@ _stub_x86_window:
     jmp .wl_bind_globals
 
 .err_missing_global:
-    mov rdi, 2
-    lea rsi, [rel .msg_missing_global]
-    mov rdx, 23
-    mov rax, 1
-    syscall
-    jmp .win_do_sleep
+    jmp .close_no_display
 
 .err_display_error:
-    mov rdi, 2
-    lea rsi, [rel .msg_display_error]
-    mov rdx, 22
-    mov rax, 1
-    syscall
-    jmp .win_do_sleep
+    jmp .close_no_display
 
 .err_no_configure:
-    mov rdi, 2
-    lea rsi, [rel .msg_no_configure]
-    mov rdx, 21
-    mov rax, 1
-    syscall
-    jmp .win_do_sleep
+    jmp .close_no_display
 
 .wl_bind_globals:
     ; STEP 2: Send BIND requests
@@ -2860,6 +3436,19 @@ _stub_x86_window:
     mov dword [rsp + 4], 0x000C0001 ; len 12, opcode 1
     mov dword [rsp + 8], 9          ; new_id = 9 (xdg_toplevel)
     mov rdx, 12
+    mov rsi, rsp
+    mov rdi, r14
+    mov rax, 1
+    syscall
+
+    ; Set a descriptive Wayland title: "CAP Window".
+    mov dword [rsp], 9
+    mov dword [rsp + 4], 0x00180002 ; len 24, xdg_toplevel.set_title
+    mov dword [rsp + 8], 11         ; "CAP Window" plus NUL
+    mov dword [rsp + 12], 0x20504143 ; "CAP "
+    mov dword [rsp + 16], 0x646E6957 ; "Wind"
+    mov dword [rsp + 20], 0x0000776F ; "ow" plus padding
+    mov rdx, 24
     mov rsi, rsp
     mov rdi, r14
     mov rax, 1
@@ -2985,6 +3574,52 @@ _stub_x86_window:
     mov rax, 1
     syscall
 
+    ; Optional server-side decorations (manager object 12, decoration 13).
+    mov eax, dword [rsp + 2044]
+    test eax, eax
+    jz .cap_no_server_decorations
+
+    mov dword [rsp], 2
+    mov dword [rsp + 4], 0x00340000 ; len 52, wl_registry.bind
+    mov dword [rsp + 8], eax
+    mov dword [rsp + 12], 27
+    mov dword [rsp + 16], 0x6764787A ; "zxdg"
+    mov dword [rsp + 20], 0x6365645F ; "_dec"
+    mov dword [rsp + 24], 0x7461726F ; "orat"
+    mov dword [rsp + 28], 0x5F6E6F69 ; "ion_"
+    mov dword [rsp + 32], 0x616E616D ; "mana"
+    mov dword [rsp + 36], 0x5F726567 ; "ger_"
+    mov dword [rsp + 40], 0x00003176 ; "v1"
+    mov dword [rsp + 44], 1
+    mov dword [rsp + 48], 12
+    mov rdx, 52
+    mov rsi, rsp
+    mov rdi, r14
+    mov rax, 1
+    syscall
+
+    ; zxdg_decoration_manager_v1.get_toplevel_decoration(new_id=13, toplevel=9)
+    mov dword [rsp], 12
+    mov dword [rsp + 4], 0x00100001 ; len 16, opcode 1
+    mov dword [rsp + 8], 13
+    mov dword [rsp + 12], 9
+    mov rdx, 16
+    mov rsi, rsp
+    mov rdi, r14
+    mov rax, 1
+    syscall
+
+    ; zxdg_toplevel_decoration_v1.set_mode(server-side = 2)
+    mov dword [rsp], 13
+    mov dword [rsp + 4], 0x000C0001 ; len 12, opcode 1
+    mov dword [rsp + 8], 2
+    mov rdx, 12
+    mov rsi, rsp
+    mov rdi, r14
+    mov rax, 1
+    syscall
+
+.cap_no_server_decorations:
     ; Initial xdg_surface commit: no buffer attached yet.
     mov dword [rsp], 7
     mov dword [rsp + 4], 0x00080006 ; len 8, wl_surface.commit
@@ -3098,7 +3733,97 @@ _stub_x86_window:
     mov rax, 1
     syscall
 
-    jmp .win_do_sleep
+    jmp .wl_keep_open
+
+.wl_keep_open:
+    ; Keep the Wayland window alive and process compositor events.
+    mov dword [rsp + 2016], r14d
+    mov word [rsp + 2020], 1
+    mov word [rsp + 2022], 0
+    lea rdi, [rsp + 2016]
+    mov rsi, 1
+    mov rdx, 1000
+    mov rax, 7
+    syscall
+    cmp rax, 0
+    je .wl_keep_open
+    jl .wl_close_now
+
+    ; Read the eight-byte Wayland message header.
+    mov rdx, 8
+    mov rsi, rsp
+    mov rdi, r14
+    xor eax, eax
+    syscall
+    cmp rax, 8
+    jne .wl_close_now
+
+    mov eax, dword [rsp]
+    mov dword [rsp + 2040], eax ; Preserve sender object ID
+    mov eax, dword [rsp + 4]
+    mov ecx, eax
+    and ecx, 0xFFFF
+    mov dword [rsp + 2032], ecx ; Preserve opcode
+    shr eax, 16
+    sub eax, 8
+    js .wl_close_now
+    mov dword [rsp + 2044], eax ; Payload length
+
+    ; Read the payload, if any.
+    mov edx, eax
+    mov rsi, rsp
+    mov rdi, r14
+    xor eax, eax
+    syscall
+    cmp eax, dword [rsp + 2044]
+    jne .wl_close_now
+
+    ; xdg_wm_base.ping: reply with pong using the same serial.
+    cmp dword [rsp + 2040], 6
+    jne .wl_check_close
+    cmp dword [rsp + 2032], 0
+    jne .wl_keep_open
+    cmp dword [rsp + 2044], 4
+    jne .wl_keep_open
+
+    mov eax, dword [rsp]
+    mov dword [rsp + 32], 6
+    mov dword [rsp + 36], 0x000C0003
+    mov dword [rsp + 40], eax
+    mov rdx, 12
+    lea rsi, [rsp + 32]
+    mov rdi, r14
+    mov eax, 1
+    syscall
+    jmp .wl_keep_open
+
+.wl_check_close:
+    ; xdg_toplevel.close is object 9, opcode 0, with no payload.
+    cmp dword [rsp + 2040], 9
+    jne .wl_keep_open
+    cmp dword [rsp + 2032], 0
+    jne .wl_keep_open
+    cmp dword [rsp + 2044], 0
+    jne .wl_keep_open
+
+.wl_close_now:
+    jmp .win_close_cleanup
+
+.win_close_cleanup:
+    ; Close immediately when the compositor requests window closure.
+    mov rdi, r14
+    mov rax, 3               ; sys_close
+    syscall
+    add rsp, 65536
+    xor rax, rax             ; return 0
+    mov rdx, 1               ; INT tag = 1
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
 
 .win_do_sleep:
     mov qword [rsp], 2       ; tv_sec = 2
@@ -3112,7 +3837,7 @@ _stub_x86_window:
     mov rax, 3               ; sys_close
     syscall
 
-    add rsp, 4096
+    add rsp, 65536
     xor rax, rax             ; return 0
     mov rdx, 1               ; INT tag = 1
     pop r15
@@ -3127,7 +3852,7 @@ _stub_x86_window:
     mov rdi, r14
     mov rax, 3               ; sys_close
     syscall
-    add rsp, 4096
+    add rsp, 65536
 
 .no_display:
     mov rdi, 2               ; STDERR
@@ -3452,12 +4177,24 @@ _stub_x86_bars:
     push r13
     push r14
     push r15
-    sub rsp, 4096
+    sub rsp, 65536
 
     mov qword [rsp + 2064], rdi ; save list_ptr
     mov qword [rsp + 2072], rsi ; save list_len
     mov r12, rdi             ; list_ptr
     mov r13, rsi             ; list_len
+
+    ; Ignore SIGPIPE so failed socket writes return EPIPE.
+    mov qword [rsp + 2080], 1
+    mov qword [rsp + 2088], 0
+    mov qword [rsp + 2096], 0
+    mov qword [rsp + 2104], 0
+    mov edi, 13
+    lea rsi, [rsp + 2080]
+    xor edx, edx
+    mov r10d, 8
+    mov eax, 13
+    syscall
 
     ; --- TRY WAYLAND FIRST ---
     mov rax, 102             ; sys_getuid
@@ -3585,53 +4322,316 @@ _stub_x86_bars:
     test rax, rax
     js .close_no_display
 
+    ; ---- X11 authentication: locate MIT-MAGIC-COOKIE-1 for display :0 ----
+    ; Scratch map (frame is 64 KiB): cookie @3072 (flag @3068), path @3100,
+    ; Xauthority file buffer @4096..36863 (also reused for the setup reply),
+    ; environ buffer @40960..57343, built Xauthority path @57344.
+    mov dword [rsp + 3068], 0
+    mov byte [rsp + 3100], 47
+    mov byte [rsp + 3101], 112
+    mov byte [rsp + 3102], 114
+    mov byte [rsp + 3103], 111
+    mov byte [rsp + 3104], 99
+    mov byte [rsp + 3105], 47
+    mov byte [rsp + 3106], 115
+    mov byte [rsp + 3107], 101
+    mov byte [rsp + 3108], 108
+    mov byte [rsp + 3109], 102
+    mov byte [rsp + 3110], 47
+    mov byte [rsp + 3111], 101
+    mov byte [rsp + 3112], 110
+    mov byte [rsp + 3113], 118
+    mov byte [rsp + 3114], 105
+    mov byte [rsp + 3115], 114
+    mov byte [rsp + 3116], 111
+    mov byte [rsp + 3117], 110
+    mov byte [rsp + 3118], 0
+    lea rdi, [rsp + 3100]
+    xor esi, esi
+    xor edx, edx
+    mov eax, 2               ; sys_open("/proc/self/environ")
+    syscall
+    test rax, rax
+    js .xa_done
+    mov r15, rax
+    xor r9d, r9d
+.xa_env_rd:
+    mov rdx, 16383
+    sub rdx, r9
+    jle .xa_env_eof
+    lea rsi, [rsp + r9 + 40960]
+    mov rdi, r15
+    xor eax, eax             ; sys_read
+    syscall
+    test rax, rax
+    jle .xa_env_eof
+    add r9, rax
+    jmp .xa_env_rd
+.xa_env_eof:
+    mov rdi, r15
+    mov eax, 3               ; sys_close
+    syscall
+    lea rax, [rsp + r9 + 40960]
+    mov byte [rax], 0
+    mov byte [rax + 1], 0
+    xor r10d, r10d           ; r10 = XAUTHORITY value
+    xor r11d, r11d           ; r11 = HOME value
+    lea rsi, [rsp + 40960]
+    lea r8, [rsp + r9 + 40960]
+.xa_scan:
+    cmp rsi, r8
+    jae .xa_scan_done
+    cmp dword [rsi], 0x54554158        ; "XAUT"
+    jne .xa_chk_home
+    cmp dword [rsi + 4], 0x49524F48    ; "HORI"
+    jne .xa_chk_home
+    cmp word [rsi + 8], 0x5954         ; "TY"
+    jne .xa_chk_home
+    cmp byte [rsi + 10], '='
+    jne .xa_chk_home
+    lea r10, [rsi + 11]
+    jmp .xa_next
+.xa_chk_home:
+    cmp dword [rsi], 0x454D4F48        ; "HOME"
+    jne .xa_next
+    cmp byte [rsi + 4], '='
+    jne .xa_next
+    lea r11, [rsi + 5]
+.xa_next:
+    cmp byte [rsi], 0
+    je .xa_adv
+    inc rsi
+    jmp .xa_next
+.xa_adv:
+    inc rsi
+    jmp .xa_scan
+.xa_scan_done:
+    lea rdi, [rsp + 57344]
+    lea r9, [rsp + 57344 + 4000]     ; path length bound
+    test r10, r10
+    jnz .xa_cp_env_start
+    test r11, r11
+    jz .xa_done
+    mov rsi, r11
+.xa_cp_home:
+    mov al, [rsi]
+    test al, al
+    jz .xa_home_sfx
+    cmp rdi, r9
+    jae .xa_done
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    jmp .xa_cp_home
+.xa_home_sfx:
+    mov byte [rdi + 0], 47
+    mov byte [rdi + 1], 46
+    mov byte [rdi + 2], 88
+    mov byte [rdi + 3], 97
+    mov byte [rdi + 4], 117
+    mov byte [rdi + 5], 116
+    mov byte [rdi + 6], 104
+    mov byte [rdi + 7], 111
+    mov byte [rdi + 8], 114
+    mov byte [rdi + 9], 105
+    mov byte [rdi + 10], 116
+    mov byte [rdi + 11], 121
+    mov byte [rdi + 12], 0
+    jmp .xa_open
+.xa_cp_env_start:
+    mov rsi, r10
+.xa_cp_env:
+    mov al, [rsi]
+    cmp rdi, r9
+    jae .xa_done
+    mov [rdi], al
+    test al, al
+    jz .xa_open
+    inc rsi
+    inc rdi
+    jmp .xa_cp_env
+.xa_open:
+    lea rdi, [rsp + 57344]
+    xor esi, esi
+    xor edx, edx
+    mov eax, 2               ; sys_open(Xauthority)
+    syscall
+    test rax, rax
+    js .xa_done
+    mov r15, rax
+    xor r9d, r9d
+.xa_file_rd:
+    mov rdx, 32767
+    sub rdx, r9
+    jle .xa_file_eof
+    lea rsi, [rsp + r9 + 4096]
+    mov rdi, r15
+    xor eax, eax
+    syscall
+    test rax, rax
+    jle .xa_file_eof
+    add r9, rax
+    jmp .xa_file_rd
+.xa_file_eof:
+    mov rdi, r15
+    mov eax, 3
+    syscall
+    lea rsi, [rsp + 4096]
+    lea r8, [rsi + r9]
+.xa_ent:
+    lea rax, [rsi + 2]
+    cmp rax, r8
+    ja .xa_done
+    movzx r10d, word [rsi]   ; family (big-endian)
+    rol r10w, 8
+    add rsi, 2
+    ; address
+    lea rax, [rsi + 2]
+    cmp rax, r8
+    ja .xa_done
+    movzx eax, word [rsi]
+    rol ax, 8
+    add rsi, 2
+    lea rdx, [rsi + rax]
+    cmp rdx, r8
+    ja .xa_done
+    mov rsi, rdx
+    ; display number
+    lea rax, [rsi + 2]
+    cmp rax, r8
+    ja .xa_done
+    movzx ecx, word [rsi]
+    rol cx, 8
+    add rsi, 2
+    lea rdx, [rsi + rcx]
+    cmp rdx, r8
+    ja .xa_done
+    mov rbx, rsi             ; number ptr
+    mov rsi, rdx
+    ; auth name
+    lea rax, [rsi + 2]
+    cmp rax, r8
+    ja .xa_done
+    movzx r11d, word [rsi]
+    rol r11w, 8
+    add rsi, 2
+    lea rdx, [rsi + r11]
+    cmp rdx, r8
+    ja .xa_done
+    mov r9, rsi              ; name ptr
+    mov rsi, rdx
+    ; auth data
+    lea rax, [rsi + 2]
+    cmp rax, r8
+    ja .xa_done
+    movzx edx, word [rsi]
+    rol dx, 8
+    add rsi, 2
+    lea rax, [rsi + rdx]
+    cmp rax, r8
+    ja .xa_done
+    ; rsi = data ptr, rdx = data len, rax = next entry
+    cmp r10d, 256            ; FamilyLocal
+    je .xa_fam_ok
+    cmp r10d, 0xFFFF         ; FamilyWild
+    jne .xa_skip
+.xa_fam_ok:
+    cmp rdx, 16
+    jne .xa_skip
+    cmp r11d, 18
+    jne .xa_skip
+    test rcx, rcx
+    jz .xa_num_ok
+    cmp rcx, 1
+    jne .xa_skip
+    cmp byte [rbx], '0'
+    jne .xa_skip
+.xa_num_ok:
+    mov rdi, 0x4947414d2d54494d
+    cmp [r9], rdi
+    jne .xa_skip
+    mov rdi, 0x45494b4f4f432d43
+    cmp [r9 + 8], rdi
+    jne .xa_skip
+    cmp word [r9 + 16], 0x312D         ; "-1"
+    jne .xa_skip
+    mov rdi, [rsi]
+    mov [rsp + 3072], rdi
+    mov rdi, [rsi + 8]
+    mov [rsp + 3080], rdi
+    mov dword [rsp + 3068], 1
+    jmp .xa_done
+.xa_skip:
+    mov rsi, rax
+    jmp .xa_ent
+
+.xa_done:
+    ; ---- connection setup request (with cookie when one was found) ----
     mov dword [rsp], 0x000B006C
     mov dword [rsp + 4], 0
     mov dword [rsp + 8], 0
-
-    mov rdx, 12
+    mov edx, 12
+    cmp dword [rsp + 3068], 0
+    je .x_send_setup
+    mov word [rsp + 6], 18
+    mov word [rsp + 8], 16
+    mov rax, 0x4947414d2d54494d
+    mov [rsp + 12], rax
+    mov rax, 0x45494b4f4f432d43
+    mov [rsp + 20], rax
+    mov dword [rsp + 28], 0x0000312D   ; "-1" + 2 pad bytes
+    mov rax, [rsp + 3072]
+    mov [rsp + 32], rax
+    mov rax, [rsp + 3080]
+    mov [rsp + 40], rax
+    mov edx, 48
+.x_send_setup:
     mov rsi, rsp
     mov rdi, r14
-    mov rax, 1               ; sys_write
-    syscall
+    call .x11_write_all
+    test rax, rax
+    js .close_no_display
 
-    mov rdx, 8
-    mov rsi, rsp
+    ; ---- setup reply: 8-byte header, then additional-length * 4 bytes ----
+    lea rsi, [rsp + 3200]
+    mov edx, 8
     mov rdi, r14
-    mov rax, 0               ; sys_read
-    syscall
-
-    cmp rax, 8
-    jl .close_no_display
-
-    cmp byte [rsp], 1        ; status == 1 Success
+    call .x11_read_all
+    test rax, rax
+    js .close_no_display
+    cmp byte [rsp + 3200], 1           ; status == Success
     jne .close_no_display
-
-    movzx r15, word [rsp + 6]
-    shl r15, 2
-
-    mov rdx, r15
-    mov rsi, rsp
+    movzx r15d, word [rsp + 3206]
+    shl r15d, 2                        ; r15 = reply body length
+    cmp r15d, 32768
+    ja .close_no_display
+    lea rsi, [rsp + 4096]
+    mov edx, r15d
     mov rdi, r14
-    mov rax, 0               ; sys_read
-    syscall
+    call .x11_read_all
+    test rax, rax
+    js .close_no_display
 
-    mov ebx, dword [rsp + 4] ; rbx = resource_id_base
-    inc ebx                  ; window_id = resource_id_base + 1
-
-    movzx ecx, word [rsp + 16] ; vendor_length
+    ; Body layout: +4 resource-id-base, +16 vendor length, +21 number of
+    ; formats, fixed part is 32 bytes, then vendor (padded), formats (8 each),
+    ; then the first SCREEN.
+    mov ebx, dword [rsp + 4096 + 4]
+    inc ebx                            ; window id = resource_id_base + 1
+    movzx ecx, word [rsp + 4096 + 16]
     add ecx, 3
     and ecx, -4
-    movzx eax, byte [rsp + 21] ; num_formats
+    movzx eax, byte [rsp + 4096 + 21]
     shl eax, 3
     add ecx, eax
-    add ecx, 24              ; offset to Screen 0
+    add ecx, 32                        ; offset of SCREEN 0 in the body
+    lea eax, [rcx + 36]
+    cmp eax, r15d
+    ja .close_no_display
+    lea rsi, [rsp + rcx + 4096]
+    mov r8d, dword [rsi]               ; root window
+    mov r9d, dword [rsi + 32]          ; root visual
 
-    lea rsi, [rsp + rcx]     ; rsi = &Screen0
-    mov r8d, dword [rsi]     ; r8d = root_window_id
-    mov r9d, dword [rsi + 32]; r9d = root_visual_id at offset 32
-
-    mov dword [rsp], 0x00090001
+    mov dword [rsp], 0x00090001        ; CreateWindow, 9 words
     mov dword [rsp + 4], ebx
     mov dword [rsp + 8], r8d
     mov dword [rsp + 12], 0
@@ -3643,42 +4643,94 @@ _stub_x86_bars:
     mov dword [rsp + 24], r9d
     mov dword [rsp + 28], 2
     mov dword [rsp + 32], 0x00FFFFFF
-
-    mov rdx, 36
+    mov edx, 36
     mov rsi, rsp
     mov rdi, r14
-    mov rax, 1               ; sys_write
-    syscall
+    call .x11_write_all
 
-    mov dword [rsp], 0x00020008
+    mov dword [rsp], 0x00020008        ; MapWindow
     mov dword [rsp + 4], ebx
-
-    mov rdx, 8
+    mov edx, 8
     mov rsi, rsp
     mov rdi, r14
-    mov rax, 1               ; sys_write
+    call .x11_write_all
+
+    ; give the server up to 150 ms to report a protocol error
+    mov dword [rsp + 2016], r14d
+    mov word [rsp + 2020], 1
+    mov word [rsp + 2022], 0
+    lea rdi, [rsp + 2016]
+    mov esi, 1
+    mov edx, 150
+    mov eax, 7               ; sys_poll
     syscall
 
     xor r9, r9
     xor r8, r8
-    mov r10, 0x40
+    mov r10, 0x40            ; MSG_DONTWAIT
     mov rdx, 32
     mov rsi, rsp
     mov rdi, r14
     mov rax, 45              ; sys_recvfrom
     syscall
-
     cmp rax, 1
     jl .win_do_sleep
-    cmp byte [rsp], 0
+    cmp byte [rsp], 0        ; 0 == X protocol error
     je .close_no_display
     jmp .win_do_sleep
+
+; rdi = fd, rsi = buffer, rdx = length; rax = 0 on success, -1 on failure
+.x11_write_all:
+    test rdx, rdx
+    jz .xwa_ok
+    mov eax, 1
+    syscall
+    test rax, rax
+    jle .xwa_fail
+    add rsi, rax
+    sub rdx, rax
+    jmp .x11_write_all
+.xwa_ok:
+    xor eax, eax
+    ret
+.xwa_fail:
+    mov rax, -1
+    ret
+
+.x11_read_all:
+    test rdx, rdx
+    jz .xra_ok
+    xor eax, eax
+    syscall
+    test rax, rax
+    jle .xra_fail
+    add rsi, rax
+    sub rdx, rax
+    jmp .x11_read_all
+.xra_ok:
+    xor eax, eax
+    ret
+.xra_fail:
+    mov rax, -1
+    ret
 
 .wl_handshake:
     ; STEP 1: Send wl_display.get_registry (Obj 1, Opcode 1, new_id = 2)
     mov dword [rsp], 1       ; Obj ID 1
     mov dword [rsp + 4], 0x000C0001 ; Req len 12, Opcode 1
     mov dword [rsp + 8], 2   ; Registry ID 2
+    mov rdx, 12
+    mov rsi, rsp
+    mov rdi, r14
+    mov rax, 1               ; sys_write
+    syscall
+
+    ; libwayland requires client object ids to be allocated without gaps.
+    ; Ids 1 (display) and 2 (registry) are taken, and the binds below start
+    ; at 4, so allocate id 3 with a harmless wl_display.sync (wl_callback).
+    mov dword [rsp], 1       ; Obj ID 1 (wl_display)
+    mov dword [rsp + 4], 0x000C0000 ; len 12, opcode 0 (sync)
+    mov dword [rsp + 8], 3   ; new_id = 3 (wl_callback)
     mov rdx, 12
     mov rsi, rsp
     mov rdi, r14
@@ -3694,6 +4746,7 @@ _stub_x86_bars:
     mov dword [rsp + 2032], 0
     mov dword [rsp + 2036], 0
     mov dword [rsp + 2040], 0
+    mov dword [rsp + 2044], 0 ; optional decoration global
     mov qword [rsp + 2048], 0
     mov qword [rsp + 2056], 0
 
@@ -3748,6 +4801,16 @@ _stub_x86_bars:
     mov rax, qword [rsp + 520]
     mov qword [rsp + 2056], rax
 
+    cmp ebx, 3
+    jne .wl_check_registry_sender_bars
+    cmp ecx, 0
+    jne .check_globals_done
+    cmp dword [rsp + 2040], 12
+    jne .check_globals_done
+    mov dword [rsp + 2036], 1
+    jmp .check_globals_done
+
+.wl_check_registry_sender_bars:
     cmp ebx, 1
     jne .chk_reg_evt_bars
     cmp ecx, 0
@@ -3791,14 +4854,35 @@ _stub_x86_bars:
 .chk_xdg:
     ; xdg_wm_base len is 12
     cmp r8d, 12
-    jne .check_globals_done
+    jne .chk_decoration
     cmp dword [r9], 0x5F676478 ; "xdg_"
-    jne .check_globals_done
+    jne .chk_decoration
     cmp dword [r9 + 4], 0x625F6D77 ; "wm_b"
-    jne .check_globals_done
+    jne .chk_decoration
     cmp dword [r9 + 8], 0x00657361 ; ase_nul
-    jne .check_globals_done
+    jne .chk_decoration
     mov r15d, eax               ; xdg_wm_base_id = name
+    jmp .check_globals_done
+
+.chk_decoration:
+    ; Optional zxdg_decoration_manager_v1 (string length 27 incl. NUL).
+    cmp r8d, 27
+    jne .check_globals_done
+    cmp dword [r9], 0x6764787A ; "zxdg"
+    jne .check_globals_done
+    cmp dword [r9 + 4], 0x6365645F ; "_dec"
+    jne .check_globals_done
+    cmp dword [r9 + 8], 0x7461726F ; "orat"
+    jne .check_globals_done
+    cmp dword [r9 + 12], 0x5F6E6F69 ; "ion_"
+    jne .check_globals_done
+    cmp dword [r9 + 16], 0x616E616D ; "mana"
+    jne .check_globals_done
+    cmp dword [r9 + 20], 0x5F726567 ; "ger_"
+    jne .check_globals_done
+    cmp word [r9 + 24], 0x3176 ; "v1"
+    jne .check_globals_done
+    mov dword [rsp + 2044], eax ; save optional global name
 
 .check_globals_done:
     test r12d, r12d
@@ -3807,8 +4891,12 @@ _stub_x86_bars:
     jz .wl_read_globals_loop
     test r15d, r15d
     jz .wl_read_globals_loop
+    cmp dword [rsp + 2036], 1
+    jne .wl_read_globals_loop
 
 .wl_globals_done:
+    cmp dword [rsp + 2036], 1
+    jne .err_missing_global_bars
     test r12d, r12d
     jz .err_missing_global_bars
     test r13d, r13d
@@ -3818,28 +4906,13 @@ _stub_x86_bars:
     jmp .wl_bind_globals_bars
 
 .err_missing_global_bars:
-    mov rdi, 2
-    lea rsi, [rel .msg_missing_global_bars]
-    mov rdx, 23
-    mov rax, 1
-    syscall
-    jmp .win_do_sleep
+    jmp .close_no_display
 
 .err_display_error_bars:
-    mov rdi, 2
-    lea rsi, [rel .msg_display_error_bars]
-    mov rdx, 22
-    mov rax, 1
-    syscall
-    jmp .win_do_sleep
+    jmp .close_no_display
 
 .err_no_configure_bars:
-    mov rdi, 2
-    lea rsi, [rel .msg_no_configure_bars]
-    mov rdx, 21
-    mov rax, 1
-    syscall
-    jmp .win_do_sleep
+    jmp .close_no_display
 
 .wl_bind_globals_bars:
     ; STEP 2: Send BIND requests
@@ -3920,6 +4993,19 @@ _stub_x86_bars:
     mov rax, 1
     syscall
 
+    ; Set a descriptive Wayland title: "CAP Bars".
+    mov dword [rsp], 9
+    mov dword [rsp + 4], 0x00180002 ; len 24, xdg_toplevel.set_title
+    mov dword [rsp + 8], 9          ; "CAP Bars" plus NUL
+    mov dword [rsp + 12], 0x20504143 ; "CAP "
+    mov dword [rsp + 16], 0x73726142 ; "Bars"
+    mov dword [rsp + 20], 0         ; NUL and padding
+    mov rdx, 24
+    mov rsi, rsp
+    mov rdi, r14
+    mov rax, 1
+    syscall
+
     ; set_app_id on object 9 (opcode 3, "cap\0")
     mov dword [rsp], 9
     mov dword [rsp + 4], 0x00100003 ; len 16, opcode 3
@@ -3986,102 +5072,106 @@ _stub_x86_bars:
     js .try_x11
     mov rbx, rax             ; rbx = framebuffer ptr
 
+    ; Clear the 400x200 ARGB framebuffer to white.
     mov rcx, 80000
     mov eax, 0xFFFFFFFF
     mov rdi, rbx
     rep stosd
-    cmp r13, 0
+
+    ; Render every bar that fits (up to 32), using the largest positive
+    ; value as the scale so the tallest bar reaches 180 pixels.
+    ; List layout: 8-byte header followed by 16-byte element slots.
+    mov rax, r13
+    cmp rax, 32
+    jle .bars_count_ready
+    mov eax, 32
+.bars_count_ready:
+    mov qword [rsp + 2100], rax ; count
+    test rax, rax
     jle .render_done
 
-    mov rax, [r12 + 8]
-    cmp rax, 0
-    jle .bar1
-    imul rax, 40
-    cmp rax, 180
-    jle .b0_ok
-    mov rax, 180
-.b0_ok:
-    mov r8, 190
-    sub r8, rax
-    mov r9, 190
-.b0_y_loop:
-    cmp r8, r9
-    jge .bar1
-    mov r10, 50
-.b0_x_loop:
-    cmp r10, 110
-    jge .b0_next_y
-    mov rcx, r8
-    imul rcx, 400
-    add rcx, r10
-    mov dword [rbx + rcx * 4], 0xFF2060FF
-    inc r10
-    jmp .b0_x_loop
-.b0_next_y:
-    inc r8
-    jmp .b0_y_loop
+    mov qword [rsp + 2108], 0  ; max positive value
+    xor rax, rax                ; index
+.bars_find_max:
+    cmp rax, qword [rsp + 2100]
+    jge .bars_max_done
+    mov rdx, rax
+    shl rdx, 4
+    mov rcx, qword [r12 + rdx + 8]
+    test rcx, rcx
+    jle .bars_max_next
+    cmp rcx, qword [rsp + 2108]
+    jle .bars_max_next
+    mov qword [rsp + 2108], rcx
+.bars_max_next:
+    inc rax
+    jmp .bars_find_max
 
-.bar1:
-    cmp r13, 1
+.bars_max_done:
+    cmp qword [rsp + 2108], 0
     jle .render_done
-    mov rax, [r12 + 24]
-    cmp rax, 0
-    jle .bar2
-    imul rax, 40
-    cmp rax, 180
-    jle .b1_ok
-    mov rax, 180
-.b1_ok:
-    mov r8, 190
-    sub r8, rax
-    mov r9, 190
-.b1_y_loop:
-    cmp r8, r9
-    jge .bar2
-    mov r10, 170
-.b1_x_loop:
-    cmp r10, 230
-    jge .b1_next_y
-    mov rcx, r8
-    imul rcx, 400
-    add rcx, r10
-    mov dword [rbx + rcx * 4], 0xFF2060FF
-    inc r10
-    jmp .b1_x_loop
-.b1_next_y:
-    inc r8
-    jmp .b1_y_loop
 
-.bar2:
-    cmp r13, 2
-    jle .render_done
-    mov rax, [r12 + 40]
-    cmp rax, 0
-    jle .render_done
-    imul rax, 40
-    cmp rax, 180
-    jle .b2_ok
-    mov rax, 180
-.b2_ok:
-    mov r8, 190
-    sub r8, rax
-    mov r9, 190
-.b2_y_loop:
-    cmp r8, r9
+    ; 20 px side margins, 8 px gaps; distribute bars across 360 px.
+    mov rax, qword [rsp + 2100]
+    dec rax
+    imul rax, 8
+    mov rcx, 360
+    sub rcx, rax
+    xor rdx, rdx
+    div qword [rsp + 2100]
+    mov dword [rsp + 2116], eax ; bar width
+
+    mov qword [rsp + 2124], 0  ; current index
+.bars_draw_next:
+    mov rax, qword [rsp + 2124]
+    cmp rax, qword [rsp + 2100]
     jge .render_done
-    mov r10, 290
-.b2_x_loop:
-    cmp r10, 350
-    jge .b2_next_y
+
+    mov rdx, rax
+    shl rdx, 4
+    mov rcx, qword [r12 + rdx + 8]
+    test rcx, rcx
+    jle .bars_skip_draw
+
+    ; height = value * 180 / max, using MUL's 128-bit product.
+    mov rax, rcx
+    mov r11, 180
+    mul r11
+    div qword [rsp + 2108]
+    mov qword [rsp + 2136], rax ; height (0..180)
+    mov rax, qword [rsp + 2124]
+    mov ecx, dword [rsp + 2116]
+    add ecx, 8
+    imul rax, rcx
+    add rax, 20
+    mov qword [rsp + 2144], rax ; x start
+    mov rax, 190
+    sub rax, qword [rsp + 2136]
+    mov qword [rsp + 2152], rax ; y start
+
+    mov r8, qword [rsp + 2152]
+.bars_y_loop:
+    cmp r8, 190
+    jge .bars_skip_draw
+    mov r10, qword [rsp + 2144]
+.bars_x_loop:
+    mov eax, dword [rsp + 2116]
+    add rax, qword [rsp + 2144]
+    cmp r10, rax
+    jge .bars_next_y
     mov rcx, r8
     imul rcx, 400
     add rcx, r10
     mov dword [rbx + rcx * 4], 0xFF2060FF
     inc r10
-    jmp .b2_x_loop
-.b2_next_y:
+    jmp .bars_x_loop
+.bars_next_y:
     inc r8
-    jmp .b2_y_loop
+    jmp .bars_y_loop
+
+.bars_skip_draw:
+    inc qword [rsp + 2124]
+    jmp .bars_draw_next
 
 .render_done:
     ; STEP 5: Send wl_shm.create_pool with SCM_RIGHTS
@@ -4136,6 +5226,52 @@ _stub_x86_bars:
     mov rax, 1
     syscall
 
+    ; Optional server-side decorations (manager object 12, decoration 13).
+    mov eax, dword [rsp + 2044]
+    test eax, eax
+    jz .cap_no_server_decorations
+
+    mov dword [rsp], 2
+    mov dword [rsp + 4], 0x00340000 ; len 52, wl_registry.bind
+    mov dword [rsp + 8], eax
+    mov dword [rsp + 12], 27
+    mov dword [rsp + 16], 0x6764787A ; "zxdg"
+    mov dword [rsp + 20], 0x6365645F ; "_dec"
+    mov dword [rsp + 24], 0x7461726F ; "orat"
+    mov dword [rsp + 28], 0x5F6E6F69 ; "ion_"
+    mov dword [rsp + 32], 0x616E616D ; "mana"
+    mov dword [rsp + 36], 0x5F726567 ; "ger_"
+    mov dword [rsp + 40], 0x00003176 ; "v1"
+    mov dword [rsp + 44], 1
+    mov dword [rsp + 48], 12
+    mov rdx, 52
+    mov rsi, rsp
+    mov rdi, r14
+    mov rax, 1
+    syscall
+
+    ; zxdg_decoration_manager_v1.get_toplevel_decoration(new_id=13, toplevel=9)
+    mov dword [rsp], 12
+    mov dword [rsp + 4], 0x00100001 ; len 16, opcode 1
+    mov dword [rsp + 8], 13
+    mov dword [rsp + 12], 9
+    mov rdx, 16
+    mov rsi, rsp
+    mov rdi, r14
+    mov rax, 1
+    syscall
+
+    ; zxdg_toplevel_decoration_v1.set_mode(server-side = 2)
+    mov dword [rsp], 13
+    mov dword [rsp + 4], 0x000C0001 ; len 12, opcode 1
+    mov dword [rsp + 8], 2
+    mov rdx, 12
+    mov rsi, rsp
+    mov rdi, r14
+    mov rax, 1
+    syscall
+
+.cap_no_server_decorations:
     ; Initial xdg_surface commit: no buffer attached yet.
     mov dword [rsp], 7
     mov dword [rsp + 4], 0x00080006 ; len 8, wl_surface.commit
@@ -4249,7 +5385,97 @@ _stub_x86_bars:
     mov rax, 1
     syscall
 
-    jmp .win_do_sleep
+    jmp .wl_keep_open
+
+.wl_keep_open:
+    ; Keep the Wayland window alive and process compositor events.
+    mov dword [rsp + 2016], r14d
+    mov word [rsp + 2020], 1
+    mov word [rsp + 2022], 0
+    lea rdi, [rsp + 2016]
+    mov rsi, 1
+    mov rdx, 1000
+    mov rax, 7
+    syscall
+    cmp rax, 0
+    je .wl_keep_open
+    jl .wl_close_now
+
+    ; Read the eight-byte Wayland message header.
+    mov rdx, 8
+    mov rsi, rsp
+    mov rdi, r14
+    xor eax, eax
+    syscall
+    cmp rax, 8
+    jne .wl_close_now
+
+    mov eax, dword [rsp]
+    mov dword [rsp + 2040], eax ; Preserve sender object ID
+    mov eax, dword [rsp + 4]
+    mov ecx, eax
+    and ecx, 0xFFFF
+    mov dword [rsp + 2032], ecx ; Preserve opcode
+    shr eax, 16
+    sub eax, 8
+    js .wl_close_now
+    mov dword [rsp + 2044], eax ; Payload length
+
+    ; Read the payload, if any.
+    mov edx, eax
+    mov rsi, rsp
+    mov rdi, r14
+    xor eax, eax
+    syscall
+    cmp eax, dword [rsp + 2044]
+    jne .wl_close_now
+
+    ; xdg_wm_base.ping: reply with pong using the same serial.
+    cmp dword [rsp + 2040], 6
+    jne .wl_check_close
+    cmp dword [rsp + 2032], 0
+    jne .wl_keep_open
+    cmp dword [rsp + 2044], 4
+    jne .wl_keep_open
+
+    mov eax, dword [rsp]
+    mov dword [rsp + 32], 6
+    mov dword [rsp + 36], 0x000C0003
+    mov dword [rsp + 40], eax
+    mov rdx, 12
+    lea rsi, [rsp + 32]
+    mov rdi, r14
+    mov eax, 1
+    syscall
+    jmp .wl_keep_open
+
+.wl_check_close:
+    ; xdg_toplevel.close is object 9, opcode 0, with no payload.
+    cmp dword [rsp + 2040], 9
+    jne .wl_keep_open
+    cmp dword [rsp + 2032], 0
+    jne .wl_keep_open
+    cmp dword [rsp + 2044], 0
+    jne .wl_keep_open
+
+.wl_close_now:
+    jmp .win_close_cleanup
+
+.win_close_cleanup:
+    ; Close immediately when the compositor requests window closure.
+    mov rdi, r14
+    mov rax, 3               ; sys_close
+    syscall
+    add rsp, 65536
+    xor rax, rax             ; return 0
+    mov rdx, 1               ; INT tag = 1
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
 
 .win_do_sleep:
     mov qword [rsp], 2       ; tv_sec = 2
@@ -4263,7 +5489,7 @@ _stub_x86_bars:
     mov rax, 3               ; sys_close
     syscall
 
-    add rsp, 4096
+    add rsp, 65536
     xor rax, rax             ; return 0
     mov rdx, 1               ; INT tag = 1
     pop r15
@@ -4278,7 +5504,7 @@ _stub_x86_bars:
     mov rdi, r14
     mov rax, 3               ; sys_close
     syscall
-    add rsp, 4096
+    add rsp, 65536
 
 .no_display:
     mov rdi, 2               ; STDERR

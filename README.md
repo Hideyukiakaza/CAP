@@ -98,7 +98,7 @@ capc [-a] [--freestanding|-k] [--boot-thin] [--no-boot-stub] [-o <outfile>] [--d
 - `--no-boot-stub`: Emit bare ELF64 executable with `e_entry` pointing directly at `main()`.
 - `--dump-ast`: Print AST node hierarchy and exit.
 - `--dump-tokens`: Print lexer token stream debug output and exit.
-- `-v` or `--version`: Print `capc 0.1.2` and exit 0.
+- `-v` or `--version`: Print `capc 0.1.3` and exit 0.
 
 ### Reserved Exit Codes
 - `0`: Successful compilation or CLI flag execution.

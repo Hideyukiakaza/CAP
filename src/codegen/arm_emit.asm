@@ -36,6 +36,8 @@ s_mov_arm:               db "mov", 0
 section .text
 global arm_emit_program
 extern emit_byte, emit_dword, emit_qword, emit_bytes, patch_dword
+extern _stub_arm_format_value_call_int_off
+extern emit_arm_format_value
 extern emit_arm_bars, emit_arm_window, emit_arm_iws, emit_arm_write, emit_arm_print_int, emit_arm_print_float, emit_arm_print_str, emit_arm_div_zero_trap, emit_arm_overflow_trap, emit_arm_alloc, emit_arm_free, emit_arm_input, emit_arm_type_mismatch_trap, emit_arm_format_int, emit_arm_oob_trap, emit_arm_print_list, emit_arm_dict_missing_trap, emit_arm_print_dict
 extern sym_init, add_symbol, add_symbol_type, find_symbol_offset
 extern find_struct_decl, find_struct_field, resolve_field_access
@@ -56,6 +58,7 @@ struc ArmState
     .input_off:         resq 1
     .type_mismatch_off:  resq 1
     .format_int_off:    resq 1
+    .format_value_off:  resq 1
     .oob_off:           resq 1
     .dict_missing_off:  resq 1
     .write_off:         resq 1
@@ -199,6 +202,26 @@ arm_emit_program:
     mov [armstate + ArmState.format_int_off], rax
     mov rdi, r13
     call emit_arm_format_int
+
+    mov rax, [r13 + 16]
+    mov [armstate + ArmState.format_value_off], rax
+    mov rdi, r13
+    call emit_arm_format_value
+
+    ; Patch formatter's BL to format_int (instruction at helper + 0x48).
+    mov rax, [armstate + ArmState.format_int_off]
+    mov rcx, [armstate + ArmState.format_value_off]
+    add rcx, _stub_arm_format_value_call_int_off
+    sub rax, rcx
+    sar rax, 2
+    and eax, 0x03FFFFFF
+    mov r8d, 0x94000000
+    or eax, r8d
+    mov rdi, r13
+    mov rsi, [armstate + ArmState.format_value_off]
+    add rsi, _stub_arm_format_value_call_int_off
+    mov rdx, rax
+    call patch_dword
 
     ; Dynamically patch inter-stub call in _stub_arm_input calling _stub_arm_alloc.
     mov rax, [armstate + ArmState.alloc_off]
@@ -2835,8 +2858,8 @@ arm_emit_expr:
     jmp .done
 
 .call_fstring:
-    ; mov x0, #256 -> 0xD2802000
-    EMIT_ARM 0xD2802000
+    ; mov x0, #4096 -> 0xD2820000
+    EMIT_ARM 0xD2820000
 
     ; bl alloc_off
     mov rax, [armstate + ArmState.alloc_off]
@@ -2862,51 +2885,20 @@ arm_emit_expr:
     call arm_emit_expr        ; x0 = val, x1 = tag
     pop rbx
 
-    ; cmp x1, #3 -> 0xF1000C3F
-    EMIT_ARM 0xF1000C3F
+    ; Pop the current buffer cursor into x2, preserving x0=value and x1=tag.
+    EMIT_ARM 0xF84107E2
 
-    ; b.eq .fstr_copy_str (+6 words -> 0x540000C0)
-    EMIT_ARM 0x540000C0
-
-.fstr_fmt_int_arm:
-    ; ldr x1, [sp], #16 -> 0xF84107E1 (pop curr_buf_ptr into x1)
-    EMIT_ARM 0xF84107E1
-
-    ; bl format_int_off (x0 = val, x1 = buf_ptr)
-    mov rax, [armstate + ArmState.format_int_off]
+    ; bl format_value_off (x0=value, x1=tag, x2=cursor)
+    mov rax, [armstate + ArmState.format_value_off]
     sub rax, [r13 + 16]
     sar rax, 2
     and eax, 0x03FFFFFF
     mov r8d, 0x94000000
     or eax, r8d
-    EMIT_ARM eax             ; call format_int_off -> x0 = formatted_len
+    EMIT_ARM eax
 
-    ; add x1, x1, x0 -> 0x8B000021
-    EMIT_ARM 0x8B000021
-
-    ; str x1, [sp, #-16]! -> 0xF81F0FE1 (push updated curr_buf_ptr)
-    EMIT_ARM 0xF81F0FE1
-
-    ; b .fstr_next (+7 words -> 0x14000007)
-    EMIT_ARM 0x14000007
-
-.fstr_copy_str_arm:
-    ; ldr x2, [sp], #16 -> 0xF84107E2 (pop curr_buf_ptr into x2)
-    EMIT_ARM 0xF84107E2
-
-.c_loop_arm:
-    ; ldrb w3, [x0], #1 -> 0x38401403
-    EMIT_ARM 0x38401403
-    ; cbz w3, .c_done_arm (+3 words -> 0x34000063)
-    EMIT_ARM 0x34000063
-    ; strb w3, [x2], #1 -> 0x38001443
-    EMIT_ARM 0x38001443
-    ; b .c_loop_arm (-3 words -> 0x17FFFFFD)
-    EMIT_ARM 0x17FFFFFD
-
-.c_done_arm:
-    ; str x2, [sp, #-16]! -> 0xF81F0FE2 (push updated curr_buf_ptr)
-    EMIT_ARM 0xF81F0FE2
+    ; Push updated cursor returned in x0.
+    EMIT_ARM 0xF81F0FE0
 
 .fstr_next_arm:
     mov rbx, [rbx + ASTNode.next]

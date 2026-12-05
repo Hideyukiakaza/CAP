@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## [0.1.3] - 2026-12-05
+
+- Added recursive list, dictionary, and nested-collection formatting in f-strings for x86-64 and ARM64.
+- Increased the f-string output buffer allocation from 256 to 4096 bytes.
+- Added f-string literal escape decoding for `\\n`, `\\t`, `\\r`, `\\\\`, and `\\"`.
+- Refined dynamic bar rendering and display backend protocol handling.
+- Added collection-formatting regression coverage for both code-generation targets.
+
+
 ## [0.1.2] - 2026-10-04
 
 ### Added

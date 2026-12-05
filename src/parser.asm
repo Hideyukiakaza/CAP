@@ -2077,6 +2077,46 @@ create_unescaped_literal_node:
     jge .unescape_done
 
     mov al, [r12 + r15]
+    cmp al, 92
+    jne .chk_open
+    lea r8, [r15 + 1]
+    cmp r8, r13
+    jge .chk_open
+    mov al, [r12 + r8]
+    cmp al, 'n'
+    je .escape_newline
+    cmp al, 't'
+    je .escape_tab
+    cmp al, 'r'
+    je .escape_return
+    cmp al, 92
+    je .escape_backslash
+    cmp al, '"'
+    je .escape_quote
+    jmp .chk_open
+
+.escape_newline:
+    mov al, 10
+    jmp .store_escape
+.escape_tab:
+    mov al, 9
+    jmp .store_escape
+.escape_return:
+    mov al, 13
+    jmp .store_escape
+.escape_backslash:
+    mov al, 92
+    jmp .store_escape
+.escape_quote:
+    mov al, 34
+.store_escape:
+    mov [r14 + rbx], al
+    inc rbx
+    add r15, 2
+    jmp .unescape_loop
+
+.chk_open:
+    mov al, [r12 + r15]
     cmp al, '{'
     jne .chk_close
     mov r8, r15
