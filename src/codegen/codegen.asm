@@ -71,6 +71,45 @@ s_builtin_write:    db "write", 0
 s_builtin_window:   db "window", 0
 s_builtin_bars:     db "bars", 0
 
+; Chart builtins: len, mode, name (padded to 10). Mode is handed to the runtime
+; stub in esi: 0 bars, 1 line, 2 area, 3 scatter, 4 step, 5 stem, 6 hist,
+; 7 pie, 8 donut, 9 box, 10 barh; 20.. figure configuration (title, xlabel,
+; ylabel, legend, grid, xlim, ylim, xticks, figsize, show, clf, savefig).
+%macro CHARTENT 2
+    %strlen %%l %1
+    db %%l, %2, %1
+    times 10 - %%l db 0
+%endmacro
+chart_table:
+    CHARTENT "bars", 0
+    CHARTENT "bar", 0
+    CHARTENT "barh", 10
+    CHARTENT "line", 1
+    CHARTENT "plot", 1
+    CHARTENT "area", 2
+    CHARTENT "scatter", 3
+    CHARTENT "step", 4
+    CHARTENT "stem", 5
+    CHARTENT "hist", 6
+    CHARTENT "histogram", 6
+    CHARTENT "pie", 7
+    CHARTENT "donut", 8
+    CHARTENT "box", 9
+    CHARTENT "boxplot", 9
+    CHARTENT "title", 20
+    CHARTENT "xlabel", 21
+    CHARTENT "ylabel", 22
+    CHARTENT "legend", 23
+    CHARTENT "grid", 24
+    CHARTENT "xlim", 25
+    CHARTENT "ylim", 26
+    CHARTENT "xticks", 27
+    CHARTENT "figsize", 28
+    CHARTENT "show", 29
+    CHARTENT "clf", 30
+    CHARTENT "savefig", 31
+    db 0
+
 section .text
 global compile_program
 global create_code_buf, emit_byte, emit_dword, emit_qword, emit_bytes, patch_dword
@@ -1626,6 +1665,12 @@ is_freestanding_restricted:
     test rax, rax
     jnz .r_yes
 
+    mov rdi, rbx
+    mov rdx, r12
+    call chart_lookup
+    test rax, rax
+    jnz .r_yes
+
     xor rax, rax
     pop r12
     pop rbx
@@ -1693,6 +1738,12 @@ is_builtin_name:
     test rax, rax
     jnz .b_yes
 
+    mov rdi, rbx
+    mov rdx, r12
+    call chart_lookup
+    test rax, rax
+    jnz .b_yes
+
     xor rax, rax
     pop r12
     pop rbx
@@ -1700,6 +1751,42 @@ is_builtin_name:
 
 .b_yes:
     mov rax, 1
+    pop r12
+    pop rbx
+    ret
+
+global chart_lookup
+; rdi = name ptr, rdx = name length -> rax = mode + 1, or 0 if not a chart builtin.
+chart_lookup:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rdx
+    lea r13, [rel chart_table]
+.cl_loop:
+    movzx eax, byte [r13]
+    test eax, eax
+    jz .cl_none
+    cmp rax, r12
+    jne .cl_next
+    mov rdi, rbx
+    lea rsi, [r13 + 2]
+    mov rdx, r12
+    call str_ncmp
+    test rax, rax
+    jz .cl_hit
+.cl_next:
+    add r13, 12
+    jmp .cl_loop
+.cl_none:
+    xor eax, eax
+    jmp .cl_out
+.cl_hit:
+    movzx eax, byte [r13 + 1]
+    inc eax
+.cl_out:
+    pop r13
     pop r12
     pop rbx
     ret

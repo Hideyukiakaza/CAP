@@ -1575,12 +1575,9 @@ parse_primary_expr:
     je .parse_fstr
 
 .make_standard_lit:
-    mov rdi, AST_LITERAL
-    call create_ast_node
-    mov rdx, [rbx + Token.val]
-    mov rcx, [rbx + Token.len]
-    mov [rax + ASTNode.val], rdx
-    mov [rax + ASTNode.val_len], rcx
+    mov rdi, [rbx + Token.val]
+    mov rsi, [rbx + Token.len]
+    call create_unescaped_standard_literal_node
     mov rbx, rax
     jmp .postfix_loop
 
@@ -2052,6 +2049,94 @@ section .data
 range_str: db "range", 0
 
 section .text
+
+create_unescaped_standard_literal_node:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov r12, rdi
+    mov r13, rsi
+    mov rdi, r13
+    inc rdi
+    call malloc_bytes
+    mov r14, rax
+
+    xor r15, r15
+    xor rbx, rbx
+
+.std_loop:
+    cmp r15, r13
+    jge .std_done
+
+    mov al, [r12 + r15]
+    cmp al, 92
+    jne .std_copy
+
+    lea r8, [r15 + 1]
+    cmp r8, r13
+    jge .std_copy
+    mov al, [r12 + r8]
+
+    cmp al, 'n'
+    je .std_newline
+    cmp al, 't'
+    je .std_tab
+    cmp al, 'r'
+    je .std_return
+    cmp al, 92
+    je .std_backslash
+    cmp al, '"'
+    je .std_quote
+    jmp .std_copy
+
+.std_newline:
+    mov al, 10
+    jmp .std_escape
+.std_tab:
+    mov al, 9
+    jmp .std_escape
+.std_return:
+    mov al, 13
+    jmp .std_escape
+.std_backslash:
+    mov al, 92
+    jmp .std_escape
+.std_quote:
+    mov al, 34
+
+.std_escape:
+    mov [r14 + rbx], al
+    inc rbx
+    add r15, 2
+    jmp .std_loop
+
+.std_copy:
+    mov al, [r12 + r15]
+    mov [r14 + rbx], al
+    inc rbx
+    inc r15
+    jmp .std_loop
+
+.std_done:
+    mov byte [r14 + rbx], 0
+    mov rdi, AST_LITERAL
+    call create_ast_node
+    mov [rax + ASTNode.val], r14
+    mov [rax + ASTNode.val_len], rbx
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+
 create_unescaped_literal_node:
     push rbp
     mov rbp, rsp

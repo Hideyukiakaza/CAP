@@ -47,6 +47,7 @@ extern find_struct_decl, find_struct_field, resolve_field_access
 extern fn_sym_init, add_fn_symbol, find_fn_symbol
 extern print_err, print_err_bytes, sys_exit, str_ncmp, parse_dec_int, parse_int_literal, parse_float_literal
 extern boot_thin_header
+extern chart_lookup
 
 struc X86State
     .code_buf:     resq 1
@@ -78,6 +79,8 @@ struc X86State
 endstruc
 
 section .bss
+chart_mode: resq 1
+autoshow_patch: resq 1
 xstate: resb X86State_size
 defer_nodes: resq 256
 defer_count: resq 1
@@ -119,6 +122,31 @@ x86_emit_program:
     mov rdi, r13
     xor rsi, rsi
     call emit_dword          ; offset 1 is rel32 for main
+
+    ; flush any pending figure: push rax; xor edi,edi; mov esi,101; xor edx,edx; call bars
+    mov rdi, r13
+    mov sil, 0x50
+    call emit_byte
+    mov sil, 0x31
+    call emit_byte
+    mov sil, 0xFF
+    call emit_byte
+    mov sil, 0xBE
+    call emit_byte
+    mov esi, 101
+    call emit_dword
+    mov sil, 0x31
+    call emit_byte
+    mov sil, 0xD2
+    call emit_byte
+    mov sil, 0xE8
+    call emit_byte
+    mov rax, [r13 + 16]
+    mov [autoshow_patch], rax
+    xor esi, esi
+    call emit_dword                 ; rel32 patched once the stub offset is known
+    mov sil, 0x58
+    call emit_byte                  ; pop rax
 
     ; mov rdi, rax (48 89 C7)
     mov rdi, r13
@@ -195,6 +223,15 @@ x86_emit_program:
     mov [xstate + X86State.bars_off], rax
     mov rdi, r13
     call emit_x86_bars
+
+    ; patch the exit-time call to the plot stub (rel32 = bars_off - (pos + 4))
+    mov rax, [xstate + X86State.bars_off]
+    mov rsi, [autoshow_patch]
+    mov rdx, rax
+    sub rdx, rsi
+    sub rdx, 4
+    mov rdi, r13
+    call patch_dword
 
     mov rax, [r13 + 16]
     mov [xstate + X86State.div_zero_off], rax
@@ -3230,6 +3267,18 @@ x86_emit_expr:
     cmp al, '9'
     jg .normal_un_op_x86
 
+    ; a literal containing '.' is a float: take the generic path
+    mov rdi, [r12 + ASTNode.child1]
+    xor esi, esi
+.neg_scan:
+    cmp rsi, [rdi + ASTNode.val_len]
+    jge .neg_int_lit
+    cmp byte [rbx + rsi], '.'
+    je .normal_un_op_x86
+    inc rsi
+    jmp .neg_scan
+.neg_int_lit:
+
     mov rdi, rbx
     mov rcx, [r12 + ASTNode.child1]
     mov rcx, [rcx + ASTNode.val_len]
@@ -3272,7 +3321,35 @@ x86_emit_expr:
     mov cl, [rbx]
     cmp cl, '-'
     jne .chk_addr
+    ; tag-aware negate: floats flip the sign bit, everything else is neg rax
+    ;   cmp rdx,2 ; jne +7 ; btc rax,63 ; jmp +3 ; neg rax
     mov rdi, r13
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x83
+    call emit_byte
+    mov sil, 0xFA
+    call emit_byte
+    mov sil, 0x02
+    call emit_byte
+    mov sil, 0x75
+    call emit_byte
+    mov sil, 0x07
+    call emit_byte
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x0F
+    call emit_byte
+    mov sil, 0xBA
+    call emit_byte
+    mov sil, 0xF8
+    call emit_byte
+    mov sil, 0x3F
+    call emit_byte
+    mov sil, 0xEB
+    call emit_byte
+    mov sil, 0x03
+    call emit_byte
     mov sil, 0x48
     call emit_byte
     mov sil, 0xF7
@@ -3413,14 +3490,16 @@ x86_emit_expr:
     jz .call_print
 
 .chk_bars:
-    cmp qword [r12 + ASTNode.val_len], 4
-    jne .chk_window
+    ; every chart builtin (bars, line, pie, ...) shares one call sequence;
+    ; the table gives the mode that selects the renderer in the runtime stub.
     mov rdi, [r12 + ASTNode.val]
-    mov rsi, s_bars
-    mov rdx, 4
-    call str_ncmp
+    mov rdx, [r12 + ASTNode.val_len]
+    call chart_lookup
     test rax, rax
-    jz .call_bars
+    jz .chk_window
+    dec rax
+    mov [chart_mode], rax
+    jmp .call_plot
 
 .chk_window:
     cmp qword [r12 + ASTNode.val_len], 6
@@ -3665,6 +3744,132 @@ x86_emit_expr:
     mov rsi, r10
     mov rdx, rax
     call patch_dword
+    jmp .done
+
+.call_plot:
+    ; chart/figure builtins take 0..4 arguments of any type. Each argument is
+    ; pushed as (value, tag); the stub gets rdi = block, esi = mode, edx = count.
+    push r14
+    push r15
+    xor r15d, r15d
+    mov r14, [r12 + ASTNode.child1]
+.cp_args:
+    test r14, r14
+    jz .cp_args_done
+    mov rdi, r14
+    call x86_emit_expr
+    test r15d, r15d
+    jnz .cp_noval
+    cmp qword [chart_mode], 10
+    ja .cp_noval
+    ; series call: the first argument must be a non-empty list (as before)
+    mov rdi, r13
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x83
+    call emit_byte
+    mov sil, 0xFA
+    call emit_byte
+    mov sil, 0x04
+    call emit_byte                  ; cmp rdx, 4
+    mov sil, 0x74
+    call emit_byte
+    mov sil, 0x05
+    call emit_byte                  ; je +5
+    mov sil, 0xE8
+    call emit_byte
+    mov rax, [xstate + X86State.type_mismatch_off]
+    mov rcx, [r13 + 16]
+    add rcx, 4
+    sub rax, rcx
+    mov esi, eax
+    call emit_dword                 ; call type_mismatch
+    mov rdi, r13
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x83
+    call emit_byte
+    mov sil, 0x38
+    call emit_byte
+    mov sil, 0x00
+    call emit_byte                  ; cmp qword [rax], 0
+    mov sil, 0x77
+    call emit_byte
+    mov sil, 0x05
+    call emit_byte                  ; ja +5
+    mov sil, 0xE8
+    call emit_byte
+    mov rax, [xstate + X86State.iws_off]
+    mov rcx, [r13 + 16]
+    add rcx, 4
+    sub rax, rcx
+    mov esi, eax
+    call emit_dword                 ; call iws (empty list)
+.cp_noval:
+    mov rdi, r13
+    mov sil, 0x50
+    call emit_byte                  ; push rax (value)
+    mov rdi, r13
+    mov sil, 0x52
+    call emit_byte                  ; push rdx (tag)
+    inc r15
+    mov r14, [r14 + ASTNode.next]
+    jmp .cp_args
+.cp_args_done:
+    mov rdi, r13
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x89
+    call emit_byte
+    mov sil, 0xE7
+    call emit_byte                  ; mov rdi, rsp
+    mov rdi, r13
+    mov sil, 0xBE
+    call emit_byte
+    mov rdi, r13
+    mov rax, [chart_mode]
+    mov esi, eax
+    call emit_dword                 ; mov esi, mode
+    mov rdi, r13
+    mov sil, 0xBA
+    call emit_byte
+    mov rdi, r13
+    mov esi, r15d
+    call emit_dword                 ; mov edx, nargs
+    mov rdi, r13
+    mov sil, 0xE8
+    call emit_byte
+    mov rax, [xstate + X86State.bars_off]
+    mov rcx, [r13 + 16]
+    add rcx, 4
+    sub rax, rcx
+    mov esi, eax
+    call emit_dword                 ; call bars_off
+    test r15d, r15d
+    jz .cp_no_pop
+    mov rdi, r13
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x83
+    call emit_byte
+    mov sil, 0xC4
+    call emit_byte
+    mov eax, r15d
+    shl eax, 4
+    mov sil, al
+    call emit_byte                  ; add rsp, 16 * nargs
+.cp_no_pop:
+    mov rdi, r13
+    mov sil, 0x31
+    call emit_byte
+    mov sil, 0xC0
+    call emit_byte                  ; xor eax, eax
+    mov sil, 0xBA
+    call emit_byte
+    mov esi, 1
+    call emit_dword                 ; mov edx, 1 (INT tag)
+    pop r15
+    pop r14
     jmp .done
 
 .call_bars:

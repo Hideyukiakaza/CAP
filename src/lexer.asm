@@ -865,8 +865,20 @@ lex_string_token:
     jz .err_string
     cmp al, 10
     je .err_string
+    cmp al, 92
+    je .str_escape
     cmp al, '"'
     je .str_done
+    inc rcx
+    jmp .str_loop
+
+.str_escape:
+    inc rcx
+    mov al, [rsi + rcx]
+    test al, al
+    jz .err_string
+    cmp al, 10
+    je .err_string
     inc rcx
     jmp .str_loop
 

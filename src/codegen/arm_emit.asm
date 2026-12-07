@@ -38,6 +38,7 @@ global arm_emit_program
 extern emit_byte, emit_dword, emit_qword, emit_bytes, patch_dword
 extern _stub_arm_format_value_call_int_off
 extern emit_arm_format_value
+extern chart_lookup
 extern emit_arm_bars, emit_arm_window, emit_arm_iws, emit_arm_write, emit_arm_print_int, emit_arm_print_float, emit_arm_print_str, emit_arm_div_zero_trap, emit_arm_overflow_trap, emit_arm_alloc, emit_arm_free, emit_arm_input, emit_arm_type_mismatch_trap, emit_arm_format_int, emit_arm_oob_trap, emit_arm_print_list, emit_arm_dict_missing_trap, emit_arm_print_dict
 extern sym_init, add_symbol, add_symbol_type, find_symbol_offset
 extern find_struct_decl, find_struct_field, resolve_field_access
@@ -2533,14 +2534,14 @@ arm_emit_expr:
     jz .call_print
 
 .chk_bars_arm:
-    cmp qword [r12 + ASTNode.val_len], 4
-    jne .chk_window_arm
     mov rdi, [r12 + ASTNode.val]
-    mov rsi, s_bars_arm
-    mov rdx, 4
-    call str_ncmp
+    mov rdx, [r12 + ASTNode.val_len]
+    call chart_lookup
     test rax, rax
-    jz .call_bars_arm
+    jz .chk_window_arm
+    cmp rax, 12
+    jle .call_bars_arm               ; ARM renders every chart as bars for now
+    jmp .arm_chart_cfg_skip          ; figure configuration is ignored on ARM
 
 .chk_window_arm:
     cmp qword [r12 + ASTNode.val_len], 6
@@ -2680,6 +2681,9 @@ arm_emit_expr:
     mov rdi, r13
     mov rdx, rax
     call patch_dword
+    jmp .done
+
+.arm_chart_cfg_skip:
     jmp .done
 
 .call_bars_arm:

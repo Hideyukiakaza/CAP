@@ -1,0 +1,4 @@
+title("Languages")
+xlabel("Users (M)")
+barh([12.5, 30, 21, 8, 35])
+xticks(["Go", "Rust", "C", "Zig", "Python"])
