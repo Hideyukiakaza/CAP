@@ -295,7 +295,7 @@ Detailed instructions in [docs/PLATFORMS.md](docs/PLATFORMS.md).
 Licensed under the [Apache License, Version 2.0](LICENSE).
 Copyright 2026 Devadath A A (aka Hideyukiakaza).
 Used Google's Jules AI(autonomous agent) to add features but the core/foundation was handwritten by me and as you all know 
-Jules have been discontinued so all the current work is solely done by me
+Jules have been discontinued so all the current work is solely done by me.
 
 ## Unreleased
 
