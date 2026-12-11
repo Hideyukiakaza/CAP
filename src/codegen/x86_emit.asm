@@ -40,8 +40,8 @@ s_pop:               db "pop", 0
 section .text
 global x86_emit_program
 extern emit_byte, emit_dword, emit_qword, emit_bytes, patch_dword
-extern _stub_x86_format_value_call_int_off
-extern emit_x86_bars, emit_x86_window, emit_x86_iws, emit_x86_write, emit_x86_print_int, emit_x86_print_float, emit_x86_print_str, emit_x86_div_zero_trap, emit_x86_overflow_trap, emit_x86_alloc, emit_x86_free, emit_x86_input, emit_x86_type_mismatch_trap, emit_x86_format_int, emit_x86_format_value, emit_x86_oob_trap, emit_x86_print_list, emit_x86_dict_missing_trap, emit_x86_print_dict
+extern _stub_x86_format_value_call_int_off, _stub_x86_print_list_fmt_off, _stub_x86_print_dict_fmt_off, _stub_x86_print_dict_list_off, _stub_x86_print_dict_self_off
+extern emit_x86_bars, emit_x86_window, emit_x86_iws, emit_x86_write, emit_x86_print_int, emit_x86_print_float, emit_x86_print_str, emit_x86_div_zero_trap, emit_x86_overflow_trap, emit_x86_alloc, emit_x86_free, emit_x86_input, emit_x86_type_mismatch_trap, emit_x86_format_int, emit_x86_format_value, emit_x86_oob_trap, emit_x86_print_list, emit_x86_dict_missing_trap, emit_x86_print_dict, emit_x86_bool_str
 extern sym_init, add_symbol, add_symbol_type, find_symbol_entry, find_symbol_offset
 extern find_struct_decl, find_struct_field, resolve_field_access
 extern fn_sym_init, add_fn_symbol, find_fn_symbol
@@ -66,6 +66,7 @@ struc X86State
     .format_value_off: resq 1
     .oob_off:      resq 1
     .dict_missing_off: resq 1
+    .bool_str_off: resq 1
     .write_off:        resq 1
     .window_off:       resq 1
     .iws_off:          resq 1
@@ -79,6 +80,11 @@ struc X86State
 endstruc
 
 section .bss
+si_tab:        resb 64 * 24        ; {name ptr, name len, flag} - flag 1 = int-only variable
+si_count:      resq 1
+si_disabled:   resq 1
+si_has_asm:    resq 1
+si_changed:    resq 1
 chart_mode: resq 1
 autoshow_patch: resq 1
 xstate: resb X86State_size
@@ -205,6 +211,11 @@ x86_emit_program:
     call emit_x86_dict_missing_trap
 
     mov rax, [r13 + 16]
+    mov [xstate + X86State.bool_str_off], rax
+    mov rdi, r13
+    call emit_x86_bool_str
+
+    mov rax, [r13 + 16]
     mov [xstate + X86State.write_off], rax
     mov rdi, r13
     call emit_x86_write
@@ -303,44 +314,44 @@ x86_emit_program:
     ; Dynamically patch inter-stub call in _stub_x86_print_list calling _stub_x86_format_int.
     mov rax, [xstate + X86State.format_int_off]
     mov rcx, [xstate + X86State.print_list_off]
-    add rcx, 0x7F            ; print_list_off + 0x7A + 5
+    add rcx, _stub_x86_print_list_fmt_off + 5
     sub rax, rcx             ; rel32
     mov rdi, r13             ; code_buf
     mov rsi, [xstate + X86State.print_list_off]
-    add rsi, 0x7B            ; patch offset
+    add rsi, _stub_x86_print_list_fmt_off + 1
     mov rdx, rax             ; rel32
     call patch_dword
 
     ; Dynamically patch inter-stub call in _stub_x86_print_dict calling _stub_x86_format_int.
     mov rax, [xstate + X86State.format_int_off]
     mov rcx, [xstate + X86State.print_dict_off]
-    add rcx, 0x0F4           ; print_dict_off + 0x0EF + 5
+    add rcx, _stub_x86_print_dict_fmt_off + 5
     sub rax, rcx             ; rel32
     mov rdi, r13             ; code_buf
     mov rsi, [xstate + X86State.print_dict_off]
-    add rsi, 0x0F0           ; patch offset
+    add rsi, _stub_x86_print_dict_fmt_off + 1
     mov rdx, rax             ; rel32
     call patch_dword
 
     ; Dynamically patch inter-stub call in _stub_x86_print_dict calling _stub_x86_print_list.
     mov rax, [xstate + X86State.print_list_off]
     mov rcx, [xstate + X86State.print_dict_off]
-    add rcx, 0x173           ; print_dict_off + 0x16E + 5
+    add rcx, _stub_x86_print_dict_list_off + 5
     sub rax, rcx             ; rel32
     mov rdi, r13             ; code_buf
     mov rsi, [xstate + X86State.print_dict_off]
-    add rsi, 0x16F           ; patch offset
+    add rsi, _stub_x86_print_dict_list_off + 1
     mov rdx, rax             ; rel32
     call patch_dword
 
     ; Dynamically patch inter-stub call in _stub_x86_print_dict calling _stub_x86_print_dict.
     mov rax, [xstate + X86State.print_dict_off]
     mov rcx, [xstate + X86State.print_dict_off]
-    add rcx, 0x17D           ; print_dict_off + 0x178 + 5
+    add rcx, _stub_x86_print_dict_self_off + 5
     sub rax, rcx             ; rel32
     mov rdi, r13             ; code_buf
     mov rsi, [xstate + X86State.print_dict_off]
-    add rsi, 0x179           ; patch offset
+    add rsi, _stub_x86_print_dict_self_off + 1
     mov rdx, rax             ; rel32
     call patch_dword
     jmp .emit_functions
@@ -466,6 +477,8 @@ x86_emit_fn:
 
     mov r12, rdi             ; fn AST node
     mov r13, [xstate + X86State.code_buf]
+    mov rdi, r12
+    call x86_int_analyze     ; int-only locals enable tag-check elision
 
     ; Register function in fn_table
     mov rax, [r13 + 16]      ; current code offset
@@ -715,6 +728,465 @@ x86_emit_fn:
     pop rbp
     ret
 
+
+; x86_is_simple_operand: rdi = expr node. Returns eax = 1 when emitting the
+; node touches only rax/rdx at run time (numeric literal or identifier load),
+; so a left operand can be parked in rcx/r8 instead of push/pop.
+x86_is_simple_operand:
+    xor eax, eax
+    test rdi, rdi
+    jz .iso_ret
+    mov rcx, [rdi + ASTNode.type]
+    cmp rcx, AST_IDENT
+    je .iso_yes
+    cmp rcx, AST_LITERAL
+    jne .iso_ret
+    mov rcx, [rdi + ASTNode.val]
+    test rcx, rcx
+    jz .iso_ret
+    movzx ecx, byte [rcx]
+    sub ecx, '0'
+    cmp ecx, 9
+    ja .iso_ret
+.iso_yes:
+    mov eax, 1
+.iso_ret:
+    ret
+
+; x86_static_int: rdi = expr node. Returns eax = 1 when the value's runtime
+; tag is provably INT (1): int literal, negated int literal, or an int-only
+; operator applied to two provably-int operands. Otherwise 0.
+x86_static_int:
+    push rbx
+    xor eax, eax
+    test rdi, rdi
+    jz .si_ret
+    mov rbx, rdi
+    mov rcx, [rbx + ASTNode.type]
+    cmp rcx, AST_LITERAL
+    je .si_lit
+    cmp rcx, AST_UN_OP
+    je .si_un
+    cmp rcx, AST_BIN_OP
+    je .si_bin
+    cmp rcx, AST_IDENT
+    je .si_ident
+    jmp .si_ret
+.si_ident:
+    cmp qword [si_disabled], 0
+    jne .si_ret
+    mov rdi, [rbx + ASTNode.val]
+    mov rsi, [rbx + ASTNode.val_len]
+    call si_lookup
+    test rax, rax
+    jz .si_zero
+    xor eax, eax
+    cmp qword [rcx + 16], 1
+    sete al
+    jmp .si_ret
+.si_lit:
+    mov rsi, [rbx + ASTNode.val]
+    mov rcx, [rbx + ASTNode.val_len]
+    test rsi, rsi
+    jz .si_ret
+    movzx eax, byte [rsi]
+    sub eax, '0'
+    cmp eax, 9
+    ja .si_zero
+.si_scan:
+    test rcx, rcx
+    jz .si_one
+    cmp byte [rsi], '.'
+    je .si_zero
+    inc rsi
+    dec rcx
+    jmp .si_scan
+.si_un:
+    mov rsi, [rbx + ASTNode.val]
+    cmp byte [rsi], '-'
+    jne .si_zero
+    mov rdi, [rbx + ASTNode.child1]
+    test rdi, rdi
+    jz .si_zero
+    cmp qword [rdi + ASTNode.type], AST_LITERAL
+    jne .si_zero
+    call x86_static_int
+    jmp .si_ret
+.si_bin:
+    mov rsi, [rbx + ASTNode.val]
+    movzx ecx, byte [rsi]
+    cmp ecx, '+'
+    je .si_ops_ok
+    cmp ecx, '-'
+    je .si_ops_ok
+    cmp ecx, '*'
+    je .si_ops_ok
+    cmp ecx, '&'
+    je .si_ops_ok
+    cmp ecx, '|'
+    je .si_ops_ok
+    cmp ecx, '^'
+    je .si_ops_ok
+    jmp .si_zero
+.si_ops_ok:
+    mov rdi, [rbx + ASTNode.child1]
+    call x86_static_int
+    test eax, eax
+    jz .si_ret
+    mov rdi, [rbx + ASTNode.child2]
+    call x86_static_int
+    jmp .si_ret
+.si_one:
+    mov eax, 1
+    jmp .si_ret
+.si_zero:
+    xor eax, eax
+.si_ret:
+    pop rbx
+    ret
+
+; ---------------------------------------------------------------------------
+; Variable int inference (per function). A local is "int-only" when every
+; assignment to it is provably INT, it is not a parameter, its address is never
+; taken and the function contains no asm block. Optimistic fixpoint.
+; ---------------------------------------------------------------------------
+
+; si_lookup: rdi=name, rsi=len -> rax=1 and rcx=entry when present, else rax=0
+si_lookup:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    xor ebx, ebx
+.l:
+    cmp rbx, [si_count]
+    jae .no
+    imul rcx, rbx, 24
+    lea rax, [si_tab]
+    add rcx, rax
+    inc rbx
+    cmp [rcx + 8], r13
+    jne .l
+    push rcx
+    mov rdi, r12
+    mov rsi, [rcx]
+    mov rdx, r13
+    call str_ncmp
+    mov rdx, rax
+    pop rcx
+    test rdx, rdx
+    jnz .l
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; si_add: rdi=name, rsi=len, edx=flag (0 excludes the variable). Merges by name.
+si_add:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdx
+    mov rbx, rdi
+    mov r13, rsi
+    call si_lookup
+    test rax, rax
+    jz .new
+    test r12, r12
+    jnz .out
+    mov qword [rcx + 16], 0
+    jmp .out
+.new:
+    mov rax, [si_count]
+    cmp rax, 64
+    jae .full
+    imul rcx, rax, 24
+    lea rdx, [si_tab]
+    add rcx, rdx
+    mov [rcx], rbx
+    mov [rcx + 8], r13
+    mov [rcx + 16], r12
+    inc qword [si_count]
+    jmp .out
+.full:
+    mov qword [si_disabled], 1
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; si_collect_chain / si_collect: register every assigned name
+si_collect_chain:
+    push rbx
+    mov rbx, rdi
+.l:
+    test rbx, rbx
+    jz .done
+    mov rdi, rbx
+    call si_collect
+    mov rbx, [rbx + ASTNode.next]
+    jmp .l
+.done:
+    pop rbx
+    ret
+
+si_collect:
+    push rbx
+    mov rbx, rdi
+    test rbx, rbx
+    jz .out
+    mov rax, [rbx + ASTNode.type]
+    cmp rax, AST_VAR_DECL
+    je .vd
+    cmp rax, AST_FOR
+    je .for
+    cmp rax, AST_ASM_BLOCK
+    je .asm
+    cmp rax, AST_UN_OP
+    je .un
+    jmp .kids
+.vd:
+    mov rdi, [rbx + ASTNode.val]
+    mov rsi, [rbx + ASTNode.val_len]
+    mov edx, 1
+    call si_add
+    jmp .kids
+.for:
+    xor edx, edx
+    mov rax, [rbx + ASTNode.child1]
+    test rax, rax
+    jz .for_add
+    cmp qword [rax + ASTNode.type], AST_CALL
+    jne .for_add
+    cmp qword [rax + ASTNode.val_len], 5
+    jne .for_add
+    mov rcx, [rax + ASTNode.val]
+    cmp dword [rcx], 'rang'
+    jne .for_add
+    cmp byte [rcx + 4], 'e'
+    jne .for_add
+    mov edx, 1
+.for_add:
+    mov rdi, [rbx + ASTNode.val]
+    mov rsi, [rbx + ASTNode.val_len]
+    call si_add
+    jmp .kids
+.asm:
+    mov qword [si_has_asm], 1
+    jmp .out
+.un:
+    mov rax, [rbx + ASTNode.val]
+    cmp byte [rax], '&'
+    jne .kids
+    mov rax, [rbx + ASTNode.child1]
+    test rax, rax
+    jz .kids
+    cmp qword [rax + ASTNode.type], AST_IDENT
+    jne .kids
+    mov rdi, [rax + ASTNode.val]
+    mov rsi, [rax + ASTNode.val_len]
+    xor edx, edx
+    call si_add
+.kids:
+    mov rdi, [rbx + ASTNode.child1]
+    call si_collect_chain
+    mov rdi, [rbx + ASTNode.child2]
+    call si_collect_chain
+    mov rdi, [rbx + ASTNode.child3]
+    call si_collect_chain
+.out:
+    pop rbx
+    ret
+
+; si_verify_chain / si_verify: clear the flag of every variable with a non-int assignment
+si_verify_chain:
+    push rbx
+    mov rbx, rdi
+.l:
+    test rbx, rbx
+    jz .done
+    mov rdi, rbx
+    call si_verify
+    mov rbx, [rbx + ASTNode.next]
+    jmp .l
+.done:
+    pop rbx
+    ret
+
+si_verify:
+    push rbx
+    mov rbx, rdi
+    test rbx, rbx
+    jz .out
+    cmp qword [rbx + ASTNode.type], AST_VAR_DECL
+    jne .kids
+    mov rdi, [rbx + ASTNode.val]
+    mov rsi, [rbx + ASTNode.val_len]
+    call si_lookup
+    test rax, rax
+    jz .kids
+    cmp qword [rcx + 16], 1
+    jne .kids
+    mov rdi, [rbx + ASTNode.child1]
+    call x86_static_int
+    test eax, eax
+    jnz .kids
+    mov rdi, [rbx + ASTNode.val]
+    mov rsi, [rbx + ASTNode.val_len]
+    call si_lookup
+    mov qword [rcx + 16], 0
+    mov qword [si_changed], 1
+.kids:
+    mov rdi, [rbx + ASTNode.child1]
+    call si_verify_chain
+    mov rdi, [rbx + ASTNode.child2]
+    call si_verify_chain
+    mov rdi, [rbx + ASTNode.child3]
+    call si_verify_chain
+.out:
+    pop rbx
+    ret
+
+
+; x86_emit_bool_conv: emits "if tag == BOOL then rax = 'True'/'False' string, tag = STRING".
+; Used before the print and f-string tag dispatch so booleans display as words.
+x86_emit_bool_conv:
+    push rbx
+    mov rdi, r13
+    lea rsi, [bool_conv_head]
+    mov edx, 7
+    call emit_bytes
+    mov rax, [xstate + X86State.bool_str_off]
+    mov rcx, [r13 + 16]
+    add rcx, 4
+    sub rax, rcx
+    mov esi, eax
+    mov rdi, r13
+    call emit_dword
+    mov rdi, r13
+    lea rsi, [bool_conv_tail]
+    mov edx, 5
+    call emit_bytes
+    pop rbx
+    ret
+
+; x86_emit_bool_norm: booleans take part in arithmetic and comparisons as integers.
+x86_emit_bool_norm:
+    mov rdi, r13
+    lea rsi, [bool_norm_blob]
+    mov edx, 23
+    jmp emit_bytes
+
+section .data
+bool_conv_head: db 0x48, 0x83, 0xFA, 0x06, 0x75, 0x0A, 0xE8      ; cmp rdx,6 ; jne +10 ; call rel32
+bool_conv_tail: db 0xBA, 0x03, 0x00, 0x00, 0x00                  ; mov edx, 3 (STRING)
+bool_norm_blob: db 0x49, 0x83, 0xF8, 0x06, 0x75, 0x06, 0x41, 0xB8, 0x01, 0x00, 0x00, 0x00
+                db 0x48, 0x83, 0xFA, 0x06                        ; (r8d/edx fix-ups follow)
+bool_norm_tail: db 0x75, 0x05, 0xBA, 0x01, 0x00, 0x00, 0x00
+bool_tag_blob:  db 0xBA, 0x06, 0x00, 0x00, 0x00                  ; mov edx, 6 (BOOL)
+section .text
+
+
+; x86_emit_fcmp: float comparison of xmm0 (lhs) and xmm1 (rhs) -> rax = 0/1, rdx = BOOL.
+;   esi = 1 swaps the operands, edx = setcc opcode, ecx = 0 plain, 1 equality, 2 inequality.
+x86_emit_fcmp:
+    push rbx
+    push r12
+    push r14
+    mov r12d, edx
+    mov r14d, ecx
+    mov rdi, r13
+    test esi, esi
+    jnz .swap
+    lea rsi, [fcmp_blob_01]
+    jmp .ucomi
+.swap:
+    lea rsi, [fcmp_blob_10]
+.ucomi:
+    mov edx, 4
+    call emit_bytes
+    mov rdi, r13
+    mov sil, 0x0F
+    call emit_byte
+    mov sil, r12b
+    call emit_byte
+    mov sil, 0xC0
+    call emit_byte               ; setcc al
+    cmp r14d, 1
+    jne .not_eq
+    mov rdi, r13
+    lea rsi, [fcmp_eq_blob]
+    mov edx, 7
+    call emit_bytes
+    jmp .widen
+.not_eq:
+    cmp r14d, 2
+    jne .widen
+    mov rdi, r13
+    lea rsi, [fcmp_ne_blob]
+    mov edx, 7
+    call emit_bytes
+.widen:
+    mov rdi, r13
+    lea rsi, [fcmp_tail_blob]
+    mov edx, 9
+    call emit_bytes
+    pop r14
+    pop r12
+    pop rbx
+    ret
+
+section .data
+fcmp_blob_01:  db 0x66, 0x0F, 0x2E, 0xC1                    ; ucomisd xmm0, xmm1
+fcmp_blob_10:  db 0x66, 0x0F, 0x2E, 0xC8                    ; ucomisd xmm1, xmm0
+fcmp_eq_blob:  db 0x41, 0x0F, 0x9B, 0xC0, 0x44, 0x20, 0xC0  ; setnp r8b ; and al, r8b
+fcmp_ne_blob:  db 0x41, 0x0F, 0x9A, 0xC0, 0x44, 0x08, 0xC0  ; setp r8b ; or al, r8b
+fcmp_tail_blob: db 0x48, 0x0F, 0xB6, 0xC0, 0xBA, 0x06, 0x00, 0x00, 0x00 ; movzx rax, al ; mov edx, 6
+section .text
+
+; x86_int_analyze: rdi = AST_FN_DECL
+x86_int_analyze:
+    push rbx
+    mov rbx, rdi
+    mov qword [si_count], 0
+    mov qword [si_disabled], 0
+    mov qword [si_has_asm], 0
+    ; parameters: type unknown, never int-only
+    mov rax, [rbx + ASTNode.child1]
+.params:
+    test rax, rax
+    jz .collect
+    push rax
+    mov rdi, [rax + ASTNode.val]
+    mov rsi, [rax + ASTNode.val_len]
+    xor edx, edx
+    call si_add
+    pop rax
+    mov rax, [rax + ASTNode.next]
+    jmp .params
+.collect:
+    mov rdi, [rbx + ASTNode.child2]
+    call si_collect_chain
+    cmp qword [si_has_asm], 0
+    je .fix
+    mov qword [si_disabled], 1
+    jmp .out
+.fix:
+    mov qword [si_changed], 0
+    mov rdi, [rbx + ASTNode.child2]
+    call si_verify_chain
+    cmp qword [si_changed], 0
+    jne .fix
+.out:
+    pop rbx
+    ret
 
 x86_emit_stmt:
     push rbp
@@ -1625,6 +2097,13 @@ x86_emit_stmt:
     jmp .next
 
 .next:
+    ; Dead-code elimination: statements after return/break in the same
+    ; list can never execute, so they are not emitted.
+    mov rax, [r12 + ASTNode.type]
+    cmp rax, AST_RETURN
+    je .done
+    cmp rax, AST_BREAK
+    je .done
     mov r12, [r12 + ASTNode.next]
     jmp .stmt_loop
 
@@ -2142,6 +2621,14 @@ x86_emit_expr:
     mov esi, eax
     call emit_dword
 
+    ; mov edx, 1 (INT tag = 1) so the pointer compares like an integer: p == 0
+    mov rdi, r13
+    mov sil, 0xBA
+    call emit_byte
+    mov esi, 1
+    mov rdi, r13
+    call emit_dword
+
 .print_end:
     jmp .done
 
@@ -2238,6 +2725,10 @@ x86_emit_expr:
     mov sil, 0xC2
     call emit_byte
     mov esi, 1
+    cmp qword [r12 + ASTNode.extra], 6
+    jne .int_tag_ok
+    mov esi, 6               ; True / False literal: BOOL tag
+.int_tag_ok:
     call emit_dword
     jmp .done
 
@@ -2345,19 +2836,46 @@ x86_emit_expr:
     ; Left child (child1)
     mov rdi, [r12 + ASTNode.child1]
     call x86_emit_expr        ; rax = val, rdx = tag
-    ; push rax (val), push rdx (tag)
+
+    ; Peephole: when the right operand only touches rax/rdx (numeric literal
+    ; or identifier load), park the left operand in rcx/r8 directly instead
+    ; of a push/push ... pop/pop round trip through the stack.
+    mov r12, [rsp]            ; restore r12 = AST_BIN_OP
+    mov rdi, [r12 + ASTNode.child2]
+    call x86_is_simple_operand
     mov rdi, r13
+    test eax, eax
+    jz .bin_push_left
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x89
+    call emit_byte
+    mov sil, 0xC1
+    call emit_byte           ; mov rcx, rax (left val)
+    mov sil, 0x49
+    call emit_byte
+    mov sil, 0x89
+    call emit_byte
+    mov sil, 0xD0
+    call emit_byte           ; mov r8, rdx (left tag)
+    jmp .bin_right
+.bin_push_left:
     mov sil, 0x50
     call emit_byte           ; push rax
     mov sil, 0x52
     call emit_byte           ; push rdx
 
+.bin_right:
     ; Right child (child2)
     mov r12, [rsp]            ; restore r12 = AST_BIN_OP
     mov rdi, [r12 + ASTNode.child2]
     call x86_emit_expr       ; rax = right val, rdx = right tag
 
     mov r12, [rsp]            ; restore r12 = AST_BIN_OP
+    mov rdi, [r12 + ASTNode.child2]
+    call x86_is_simple_operand
+    test eax, eax
+    jnz .bin_skip_pops
 
     ; pop r8 (left tag), pop rcx (left val)
     mov rdi, r13
@@ -2368,6 +2886,7 @@ x86_emit_expr:
     mov sil, 0x59
     call emit_byte           ; pop rcx (left val)
 
+.bin_skip_pops:
     pop r12                   ; pop saved AST_BIN_OP
     mov r11, [r12 + ASTNode.val]
     mov r9b, [r11]            ; save operator char in r9b
@@ -2376,6 +2895,21 @@ x86_emit_expr:
     je .skip_type_check
     cmp qword [xstate + X86State.target_mode], TARGET_BOOT_THIN
     je .skip_type_check
+
+    ; Tag-check elision: both operands are provably INT, so the run-time
+    ; int/float tag dispatch can be dropped entirely.
+    mov rdi, [r12 + ASTNode.child1]
+    call x86_static_int
+    test eax, eax
+    jz .need_tag_checks
+    mov rdi, [r12 + ASTNode.child2]
+    call x86_static_int
+    mov rdi, r13
+    test eax, eax
+    jnz .skip_type_check
+.need_tag_checks:
+    call x86_emit_bool_norm
+    mov rdi, r13
 
     ; Check if left tag (r8) == 1 and right tag (rdx) == 1
     mov sil, 0x49
@@ -2473,6 +3007,47 @@ x86_emit_expr:
     mov sil, 0xC8
     call emit_byte
 
+    ; Comparisons on floats produce a BOOL
+    mov r11, [r12 + ASTNode.val]
+    movzx r10d, byte [r11 + 1]
+    cmp r9b, '<'
+    je .f_cmp_lt
+    cmp r9b, '>'
+    je .f_cmp_gt
+    cmp r9b, '='
+    je .f_cmp_eq
+    cmp r9b, '!'
+    je .f_cmp_ne
+    jmp .f_not_cmp
+.f_cmp_lt:
+    xor ecx, ecx
+    mov edx, 0x97              ; seta  (rhs > lhs, operands swapped)
+    mov esi, 1
+    cmp r10b, '='
+    jne .f_cmp_go
+    mov edx, 0x93              ; setae
+    jmp .f_cmp_go
+.f_cmp_gt:
+    xor ecx, ecx
+    mov edx, 0x97
+    xor esi, esi
+    cmp r10b, '='
+    jne .f_cmp_go
+    mov edx, 0x93
+    jmp .f_cmp_go
+.f_cmp_eq:
+    mov ecx, 1
+    mov edx, 0x94              ; sete (and not unordered)
+    xor esi, esi
+    jmp .f_cmp_go
+.f_cmp_ne:
+    mov ecx, 2
+    mov edx, 0x95              ; setne (or unordered)
+    xor esi, esi
+.f_cmp_go:
+    call x86_emit_fcmp
+    jmp .f_emit_exit_jump
+.f_not_cmp:
     cmp r9b, '/'
     jne .chk_f_add
 
@@ -2597,6 +3172,7 @@ x86_emit_expr:
     mov esi, 2
     call emit_dword
 
+.f_emit_exit_jump:
     ; Emit jmp rel32 to jump over integer operations
     mov sil, 0xE9
     call emit_byte
@@ -2653,11 +3229,15 @@ x86_emit_expr:
 .chk_shl:
     cmp r9b, '<'
     je .op_shl
+    cmp r9b, '='
+    je .op_le
     jmp .op_lt
 
 .chk_shr:
     cmp r9b, '>'
     je .op_shr
+    cmp r9b, '='
+    je .op_ge
     jmp .op_gt
 
 .op_band:
@@ -2953,6 +3533,14 @@ x86_emit_expr:
     call emit_byte
     mov sil, 0xFB
     call emit_byte
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0xC7
+    call emit_byte
+    mov sil, 0xC2
+    call emit_byte
+    mov esi, 1
+    call emit_dword          ; rdx = 1 (INT tag; idiv left the remainder in rdx)
     jmp .done_patch_bin_op
 
 .raw_idiv:
@@ -2982,6 +3570,14 @@ x86_emit_expr:
     call emit_byte
     mov sil, 0xFB
     call emit_byte
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0xC7
+    call emit_byte
+    mov sil, 0xC2
+    call emit_byte
+    mov esi, 1
+    call emit_dword          ; rdx = 1 (INT tag; idiv left the remainder in rdx)
     jmp .done_patch_bin_op
 
 .op_mod:
@@ -3138,6 +3734,14 @@ x86_emit_expr:
     call emit_byte
     mov sil, 0xD0
     call emit_byte            ; mov rax, rdx
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0xC7
+    call emit_byte
+    mov sil, 0xC2
+    call emit_byte
+    mov esi, 1
+    call emit_dword          ; rdx = 1 (INT tag; idiv left the remainder in rdx)
     jmp .done_patch_bin_op
 
 .op_eq:
@@ -3162,6 +3766,10 @@ x86_emit_expr:
     call emit_byte
     mov sil, 0xC0
     call emit_byte
+    mov rdi, r13
+    lea rsi, [bool_tag_blob]
+    mov edx, 5
+    call emit_bytes
     jmp .done_patch_bin_op
 
 .op_ne:
@@ -3186,6 +3794,66 @@ x86_emit_expr:
     call emit_byte
     mov sil, 0xC0
     call emit_byte
+    mov rdi, r13
+    lea rsi, [bool_tag_blob]
+    mov edx, 5
+    call emit_bytes
+    jmp .done_patch_bin_op
+
+.op_le:
+    mov rdi, r13
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x39
+    call emit_byte
+    mov sil, 0xC1
+    call emit_byte
+    mov sil, 0x0F
+    call emit_byte
+    mov sil, 0x9E
+    call emit_byte
+    mov sil, 0xC0
+    call emit_byte
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x0F
+    call emit_byte
+    mov sil, 0xB6
+    call emit_byte
+    mov sil, 0xC0
+    call emit_byte
+    mov rdi, r13
+    lea rsi, [bool_tag_blob]
+    mov edx, 5
+    call emit_bytes
+    jmp .done_patch_bin_op
+
+.op_ge:
+    mov rdi, r13
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x39
+    call emit_byte
+    mov sil, 0xC1
+    call emit_byte
+    mov sil, 0x0F
+    call emit_byte
+    mov sil, 0x9D
+    call emit_byte
+    mov sil, 0xC0
+    call emit_byte
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x0F
+    call emit_byte
+    mov sil, 0xB6
+    call emit_byte
+    mov sil, 0xC0
+    call emit_byte
+    mov rdi, r13
+    lea rsi, [bool_tag_blob]
+    mov edx, 5
+    call emit_bytes
     jmp .done_patch_bin_op
 
 .op_lt:
@@ -3210,6 +3878,10 @@ x86_emit_expr:
     call emit_byte
     mov sil, 0xC0
     call emit_byte
+    mov rdi, r13
+    lea rsi, [bool_tag_blob]
+    mov edx, 5
+    call emit_bytes
     jmp .done_patch_bin_op
 
 .op_gt:
@@ -3234,6 +3906,10 @@ x86_emit_expr:
     call emit_byte
     mov sil, 0xC0
     call emit_byte
+    mov rdi, r13
+    lea rsi, [bool_tag_blob]
+    mov edx, 5
+    call emit_bytes
     jmp .done_patch_bin_op
 
 .done_patch_bin_op:
@@ -4206,6 +4882,7 @@ x86_emit_expr:
     mov rdi, rbx
     call x86_emit_expr        ; at runtime rax = val, rdx = tag
     pop rbx
+    call x86_emit_bool_conv   ; BOOL -> "True"/"False" string
 
     ; Append any interpolation value (scalar, string, list or dictionary)
     ; using the recursive buffer formatter; it returns the updated cursor in rax.
@@ -4340,6 +5017,7 @@ x86_emit_expr:
 .call_print:
     mov rdi, [r12 + ASTNode.child1]
     call x86_emit_expr        ; rax = val, rdx = tag at runtime
+    call x86_emit_bool_conv   ; BOOL -> "True"/"False" string
 
     ; cmp rdx, 5 (DICT)
     mov rdi, r13
