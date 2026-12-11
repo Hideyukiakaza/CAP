@@ -1,0 +1,7 @@
+fn main():
+    p = alloc(8)
+    if p == 0:
+        print("failed")
+    x = p[0]
+    free(p)
+    return 0

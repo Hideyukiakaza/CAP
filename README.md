@@ -1,6 +1,6 @@
 # CAP Programming Language (v0.1.3)
 
-CAP is a compiled systems programming language featuring Python-like syntax, dynamic runtime type tagging, and direct machine code emission into ELF executables without intermediate compiler passes or LLVM.
+CAP is a compiled systems programming language featuring Python-like syntax, dynamic runtime type tagging, and direct machine code emission into ELF executables without intermediate compiler passes or LLVM. It aims for fast compilation and predictable native binaries; it does not claim C-level execution speed (see [Known Limitations](#10-known-limitations-and-roadmap)).
 
 ## Table of Contents
 - [1. Vision and Goals](#1-vision-and-goals)
@@ -33,6 +33,7 @@ This opens a 400x200 window showing five vertical bars corresponding to the list
 
 **Project Goals (Not Claims):**
 - *Goal:* Achieve high compiler throughput by emitting direct machine code without heavy middle-end IR optimization passes.
+- *Non-goal (today):* Matching C or Rust execution speed. Values carry a runtime type tag, so arithmetic and comparisons pay for tag checks that statically typed languages erase at compile time.
 - *Goal:* Provide seamless inline assembly (`asm:`) with zero compiler frame overhead for OS kernels and drivers.
 - *Goal:* Keep the core toolchain self-contained in pure NASM x86-64 assembly without external C runtime dependencies.
 
@@ -266,8 +267,15 @@ Detailed instructions in [docs/PLATFORMS.md](docs/PLATFORMS.md).
 1. **Flow-Insensitive Variable Check:** Variable definition analysis is flow-insensitive; assigning a variable inside a conditional branch marks it as defined across the whole function body.
 2. **QEMU RIP Report on Non-Canonical `ret`:** QEMU's x86_64 CPU model records the target non-canonical address on the `#GP` stack frame upon `ret` to non-canonical space; real hardware behavior is unverified and not guaranteed.
 3. **Freestanding Mode Restricted Builtins:** `print`, `input`, `alloc`, and `free` produce compile-time errors in freestanding mode.
+4. **Dynamic Type Tagging Costs Runtime Speed:** Every value is a (payload, tag) pair, and operators check tags at run time (for example, mixed int/float arithmetic traps with `RuntimeError: type mismatch in arithmetic operation`). CAP has no JIT (as in V8 or PyPy) and no whole-program type erasure (as in Rust or C++), so it cannot consistently match C-level speed. Expect overhead on arithmetic-heavy and tight-loop code; Python-like syntax with C-like speed is not a current goal.
+5. **Minimal Optimizer:** Machine code is emitted directly from the AST, with a few small exceptions on top of the constant folding below: statements after `return`/`break` in the same block are not emitted (both backends); on x86-64, a binary operator whose right operand is a numeric literal or identifier keeps the left operand in `rcx`/`r8` instead of a stack push/pop round trip; and on x86-64, operators whose operands are both provably `int` (literals and expressions built from them) skip the run-time tag dispatch. The parser also folds integer-literal arithmetic (`+ - * / %` on plain decimal literals with non-negative, in-range results) into a single literal, so `2 + 3 * 4` costs nothing at run time. Division by zero and out-of-range results are deliberately left to the runtime. CAP does not perform auto-vectorization, global register allocation, or general dead-code elimination, which mature backends such as LLVM or GCC provide. Avoiding LLVM and any comparable backend is a deliberate design decision from the first version of CAP, so these gaps are accepted trade-offs and not bugs.
+
+### Memory-Safety Diagnostics
+CAP statically enforces Rust-style ownership for `alloc()` pointers (moves, shared `&p` and mutable `&mut p` borrows that end at their last use, no moving or freeing while borrowed, no returning a borrow of a local) and rejects unchecked `alloc()` results, use after free, double free, leaks (function end, early return, loop iteration, overwritten pointer), `alloc(0)`, and `asm:` memory operands that provably address the null page (below `0x1000`), each with a hint. The analysis is intraprocedural and conservative; it covers `alloc()` pointers only (not stack values, struct fields or what callees do with parameters), so it is a lint-level safety net, not a proof of memory safety and not equivalent to Rust's borrow checker. Freestanding mode has no `alloc`/`free`, so there only the `asm:` check applies. See [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
 ### Roadmap (Unpromised Project Directions)
+- Self-contained optimizations that keep the no-LLVM, direct-emission design: eliding tag checks for local variables whose type is provably `int` (needs a per-function assignment analysis or optional type annotations), the same push/pop peephole and tag elision for the ARM64 backend, and a broader peephole pass.
+- A simple linear-scan register allocator in the native emitter, kept separate from any external backend.
 - Native macOS and Windows executable backends.
 - Direct AArch64 host compiler binary.
 - Floating-point arithmetic and full standard library.
@@ -294,8 +302,6 @@ Detailed instructions in [docs/PLATFORMS.md](docs/PLATFORMS.md).
 ### License
 Licensed under the [Apache License, Version 2.0](LICENSE).
 Copyright 2026 Devadath A A (aka Hideyukiakaza).
-Used Google's Jules AI(autonomous agent) to add features but the core/foundation was handwritten by me and as you all know 
-Jules have been discontinued so all the current work is solely done by me.
 
 ## Unreleased
 

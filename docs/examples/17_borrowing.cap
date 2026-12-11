@@ -1,0 +1,11 @@
+fn peek(x):
+    return 0
+
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    peek(&p)
+    peek(&mut p)
+    free(p)
+    return 0

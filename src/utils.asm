@@ -18,6 +18,8 @@ default rel
 extern line_num
 
 section .data
+s_oom_msg: db "CompileError: out of memory", 10
+s_oom_msg_len equ $ - s_oom_msg
 s_err_int_1:  db "LexerError: integer literal '", 0
 s_err_int_2:  db "' out of range", 0
 
@@ -743,8 +745,11 @@ malloc_bytes:
     mov rdi, rbx
     add rdi, 65536
 .do_brk:
+    mov r8, rdi                    ; requested break
     mov rax, SYS_BRK
     syscall
+    cmp rax, r8
+    jb .oom                        ; the kernel refused to grow the heap
     mov [heap_end], rax
     pop rax
     pop rdi
@@ -755,3 +760,13 @@ malloc_bytes:
     pop rcx
     pop rbx
     ret
+
+.oom:
+    mov rax, SYS_WRITE
+    mov rdi, 2
+    mov rsi, s_oom_msg
+    mov rdx, s_oom_msg_len
+    syscall
+    mov rax, SYS_EXIT
+    mov rdi, 1
+    syscall

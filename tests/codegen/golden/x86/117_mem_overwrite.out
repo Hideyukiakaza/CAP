@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: 'p' is overwritten before its allocation was freed (line 5)
+  hint: call free() on the old block before reusing the variable

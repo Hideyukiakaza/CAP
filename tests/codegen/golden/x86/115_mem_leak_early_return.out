@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: 'p' is allocated here but never freed (line 2)
+  hint: call free() on every path, or write 'defer free(p)' right after the null check

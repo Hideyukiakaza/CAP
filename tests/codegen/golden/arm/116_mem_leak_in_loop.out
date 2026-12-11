@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: 'p' is allocated inside a loop but not freed in the same iteration (line 3)
+  hint: free the block at the end of each iteration, or allocate once before the loop

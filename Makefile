@@ -5,7 +5,7 @@ LDFLAGS =
 
 OBJS = src/main.o src/utils.o src/lexer.o src/ast.o src/parser.o \
        src/output/elf_writer.o src/codegen/runtime_stubs.o \
-       src/codegen/codegen.o src/codegen/x86_emit.o src/codegen/arm_emit.o
+       src/codegen/codegen.o src/codegen/memsafe.o src/codegen/x86_emit.o src/codegen/arm_emit.o
 TARGET = capc
 
 all: $(TARGET)
@@ -33,6 +33,9 @@ src/output/elf_writer.o: src/output/elf_writer.asm src/codegen/target.inc
 
 src/codegen/runtime_stubs.o: src/codegen/runtime_stubs.asm src/codegen/target.inc
 	$(ASM) $(ASMFLAGS) src/codegen/runtime_stubs.asm -o src/codegen/runtime_stubs.o
+
+src/codegen/memsafe.o: src/codegen/memsafe.asm src/ast.inc src/codegen/target.inc
+	$(ASM) $(ASMFLAGS) src/codegen/memsafe.asm -o src/codegen/memsafe.o
 
 src/codegen/codegen.o: src/codegen/codegen.asm src/codegen/target.inc
 	$(ASM) $(ASMFLAGS) src/codegen/codegen.asm -o src/codegen/codegen.o

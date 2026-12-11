@@ -30,11 +30,13 @@ err_index_assign_not_supported: db "SyntaxError: index assignment is not support
 err_dict_key_must_be_string: db "SyntaxError: dictionary key must be a string (line ", 0
 s_plus_str: db "+", 0
 s_one_str:  db "1", 0
+s_zero_str: db "0", 0
 s_type_is: db "Token type: ", 0
 s_line_is: db "Token line: ", 0
 s_val_is: db "Token val: ", 0
 s_prog_peek: db "Program peek token type: ", 0
 s_fstring: db "fstring", 0
+s_amp_mut: db "&mut", 0
 err_fstr_unexpected_colon: db "SyntaxError: unexpected ':' in f-string expression (line ", 0
 err_fstr_unterminated: db "SyntaxError: unterminated f-string expression (line ", 0
 s_newline: db 10, 0
@@ -1352,6 +1354,146 @@ parse_shift_expr:
     pop rbx
     ret
 
+; ---------------------------------------------------------------------------
+; Constant folding (no external backend; runs while the AST is being built)
+; fold_parse_dec: rdi = AST node. Returns rax = value, rdx = 1 on success,
+;                 rdx = 0 if the node is not a plain decimal int literal
+;                 (1..18 digits, so every value is below 10^18).
+; ---------------------------------------------------------------------------
+fold_parse_dec:
+    xor edx, edx
+    cmp qword [rdi + ASTNode.type], AST_LITERAL
+    jne .fpd_fail
+    mov rsi, [rdi + ASTNode.val]
+    mov rcx, [rdi + ASTNode.val_len]
+    test rsi, rsi
+    jz .fpd_fail
+    cmp rcx, 1
+    jl .fpd_fail
+    cmp rcx, 18
+    jg .fpd_fail
+    xor eax, eax
+.fpd_loop:
+    movzx r8d, byte [rsi]
+    sub r8d, '0'
+    cmp r8d, 9
+    ja .fpd_fail
+    imul rax, rax, 10
+    add rax, r8
+    inc rsi
+    dec rcx
+    jnz .fpd_loop
+    mov edx, 1
+    ret
+.fpd_fail:
+    xor eax, eax
+    xor edx, edx
+    ret
+
+; try_fold_binop: rdi = AST_BIN_OP node (children already set).
+; Returns rax = the same node rewritten in place as an AST_LITERAL when both
+; operands are plain decimal int literals and the operator is + - * / % and
+; the result is non-negative, below 2^63 and trap-free; otherwise rax = rdi
+; unchanged so the runtime keeps its exact semantics (traps, overflow).
+try_fold_binop:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    cmp qword [rbx + ASTNode.type], AST_BIN_OP
+    jne .tf_no
+    cmp qword [rbx + ASTNode.val_len], 1
+    jne .tf_no
+    mov rdi, [rbx + ASTNode.child1]
+    test rdi, rdi
+    jz .tf_no
+    call fold_parse_dec
+    test rdx, rdx
+    jz .tf_no
+    mov r14, rax                    ; left value
+    mov rdi, [rbx + ASTNode.child2]
+    test rdi, rdi
+    jz .tf_no
+    call fold_parse_dec
+    test rdx, rdx
+    jz .tf_no
+    mov r15, rax                    ; right value
+    mov rsi, [rbx + ASTNode.val]
+    movzx ecx, byte [rsi]
+    mov rax, r14
+    cmp cl, '+'
+    je .tf_add
+    cmp cl, '-'
+    je .tf_sub
+    cmp cl, '*'
+    je .tf_mul
+    cmp cl, '/'
+    je .tf_div
+    cmp cl, '%'
+    je .tf_mod
+    jmp .tf_no
+.tf_add:
+    add rax, r15
+    jmp .tf_have
+.tf_sub:
+    cmp r14, r15
+    jb .tf_no
+    sub rax, r15
+    jmp .tf_have
+.tf_mul:
+    mul r15
+    test rdx, rdx
+    jnz .tf_no
+    jmp .tf_have
+.tf_div:
+    test r15, r15
+    jz .tf_no                       ; keep the runtime division-by-zero trap
+    xor edx, edx
+    div r15
+    jmp .tf_have
+.tf_mod:
+    test r15, r15
+    jz .tf_no
+    xor edx, edx
+    div r15
+    mov rax, rdx
+.tf_have:
+    bt rax, 63
+    jc .tf_no                       ; must stay a non-negative int64
+    mov r12, rax
+    mov rdi, 24
+    call malloc_bytes
+    mov r13, rax
+    mov rax, r12
+    lea rsi, [r13 + 23]
+    mov byte [rsi], 0
+    mov rcx, 10
+.tf_digits:
+    xor edx, edx
+    div rcx
+    add dl, '0'
+    dec rsi
+    mov [rsi], dl
+    test rax, rax
+    jnz .tf_digits
+    lea rax, [r13 + 23]
+    sub rax, rsi
+    mov qword [rbx + ASTNode.type], AST_LITERAL
+    mov [rbx + ASTNode.val], rsi
+    mov [rbx + ASTNode.val_len], rax
+    mov qword [rbx + ASTNode.child1], 0
+    mov qword [rbx + ASTNode.child2], 0
+.tf_no:
+    mov rax, rbx
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 parse_additive_expr:
     push rbx
     push r12
@@ -1384,6 +1526,8 @@ parse_additive_expr:
     mov [rax + ASTNode.val_len], rcx
     mov [rax + ASTNode.child1], rbx
     mov [rax + ASTNode.child2], r12
+    mov rdi, rax
+    call try_fold_binop
     mov rbx, rax
     jmp .add_loop
 
@@ -1427,6 +1571,8 @@ parse_multiplicative_expr:
     mov [rax + ASTNode.val_len], rcx
     mov [rax + ASTNode.child1], rbx
     mov [rax + ASTNode.child2], r12
+    mov rdi, rax
+    call try_fold_binop
     mov rbx, rax
     jmp .mul_loop
 
@@ -1478,17 +1624,45 @@ parse_unary_expr:
     call sys_exit
 
 .is_un_op:
+    push r13
+    xor r13d, r13d                 ; 1 when written as '&mut'
     call lexer_next_token
     mov rbx, rax
+    mov rdx, [rbx + Token.val]
+    cmp byte [rdx], '&'
+    jne .un_go
+    cmp qword [rbx + Token.len], 1
+    jne .un_go
+    call lexer_peek_token
+    cmp qword [rax + Token.type], TOKEN_IDENT
+    jne .un_go
+    cmp qword [rax + Token.len], 3
+    jne .un_go
+    mov rdx, [rax + Token.val]
+    cmp byte [rdx], 'm'
+    jne .un_go
+    cmp byte [rdx + 1], 'u'
+    jne .un_go
+    cmp byte [rdx + 2], 't'
+    jne .un_go
+    call lexer_next_token          ; consume 'mut'
+    mov r13d, 1
+.un_go:
     call parse_unary_expr
     mov r12, rax
     mov rdi, AST_UN_OP
     call create_ast_node
     mov rdx, [rbx + Token.val]
     mov rcx, [rbx + Token.len]
+    test r13d, r13d
+    jz .un_store
+    mov rdx, s_amp_mut
+    mov ecx, 4
+.un_store:
     mov [rax + ASTNode.val], rdx
     mov [rax + ASTNode.val_len], rcx
     mov [rax + ASTNode.child1], r12
+    pop r13
     pop r12
     pop rbx
     pop rbp
@@ -1596,7 +1770,29 @@ parse_primary_expr:
     je .p_alloc
     cmp rdx, KW_RANGE
     je .p_range
+    cmp rdx, KW_TRUE
+    je .p_true
+    cmp rdx, KW_FALSE
+    je .p_false
     jmp .p_ident_or_call_or_struct
+
+.p_true:
+    mov r12, s_one_str
+    jmp .p_bool
+.p_false:
+    mov r12, s_zero_str
+.p_bool:
+    call lexer_next_token          ; consume True/False
+    mov r13, rax
+    mov rdi, AST_LITERAL
+    call create_ast_node
+    mov [rax + ASTNode.val], r12
+    mov qword [rax + ASTNode.val_len], 1
+    mov qword [rax + ASTNode.extra], 6   ; BOOL literal
+    mov rcx, [r13 + Token.line]
+    mov [rax + ASTNode.line], rcx
+    mov rbx, rax
+    jmp .postfix_loop
 
 .p_alloc:
     call lexer_next_token          ; consume 'alloc'

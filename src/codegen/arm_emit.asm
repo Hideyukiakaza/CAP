@@ -87,6 +87,23 @@ section .text
     call emit_dword
 %endmacro
 
+; arm_emit_bool_conv: if x1 == BOOL (6), turn x0 into a pointer to "False"/"True"
+; and x1 into the STRING tag (3). Self-contained: the strings follow the code.
+arm_emit_bool_conv:
+    EMIT_ARM 0xF100183F       ; cmp x1, #6
+    EMIT_ARM 0x54000161       ; b.ne +11 words (past the conversion)
+    EMIT_ARM 0x100000C2       ; adr x2, strs (+6 words)
+    EMIT_ARM 0xF100001F       ; cmp x0, #0
+    EMIT_ARM 0xD28000C3       ; mov x3, #6
+    EMIT_ARM 0x9A9F1063       ; csel x3, x3, xzr, ne
+    EMIT_ARM 0x8B030040       ; add x0, x2, x3
+    EMIT_ARM 0x14000004       ; b +4 words (over the string data)
+    EMIT_ARM 0x736C6146       ; "Fals"
+    EMIT_ARM 0x72540065       ; "e\0Tr"
+    EMIT_ARM 0x00006575       ; "ue\0"
+    EMIT_ARM 0xD2800061       ; mov x1, #3 (STRING)
+    ret
+
 arm_emit_program:
     push rbp
     mov rbp, rsp
@@ -1235,6 +1252,13 @@ arm_emit_stmt:
     jmp .next
 
 .next:
+    ; Dead-code elimination: statements after return/break in the same
+    ; list can never execute, so they are not emitted.
+    mov rax, [r12 + ASTNode.type]
+    cmp rax, AST_RETURN
+    je .done
+    cmp rax, AST_BREAK
+    je .done
     mov r12, [r12 + ASTNode.next]
     jmp .stmt_loop
 
@@ -1885,6 +1909,8 @@ arm_emit_expr:
     mov r8d, 0x94000000
     or eax, r8d
     EMIT_ARM eax
+    ; mov x1, #1 (INT tag = 1) so the pointer compares like an integer: p == 0
+    EMIT_ARM 0xD2800021
     jmp .done
 
 .e_field_access:
@@ -2015,8 +2041,13 @@ arm_emit_expr:
 
 .chunk_done:
 
-    ; mov x1, #1 (INT tag = 1) -> 0xD2800021
+    ; mov x1, #1 (INT tag = 1) -> 0xD2800021; True/False literals use BOOL (6)
+    cmp qword [r12 + ASTNode.extra], 6
+    je .bool_lit_arm
     EMIT_ARM 0xD2800021
+    jmp .done
+.bool_lit_arm:
+    EMIT_ARM 0xD28000C1       ; mov x1, #6 (BOOL)
     jmp .done
 
 .e_lit_str_arm:
@@ -2128,6 +2159,14 @@ arm_emit_expr:
     ; ldr x2, [sp], #16 -> 0xF84107E2 (left val)
     EMIT_ARM 0xF84107E2
 
+    ; Booleans take part in arithmetic and comparisons as integers
+    EMIT_ARM 0xF100187F       ; cmp x3, #6
+    EMIT_ARM 0x54000041       ; b.ne +2 words
+    EMIT_ARM 0xD2800023       ; mov x3, #1
+    EMIT_ARM 0xF100183F       ; cmp x1, #6
+    EMIT_ARM 0x54000041       ; b.ne +2 words
+    EMIT_ARM 0xD2800021       ; mov x1, #1
+
     ; Check if left tag (x3) == 1 and right tag (x1) == 1
     EMIT_ARM 0xF100047F       ; cmp x3, #1
     EMIT_ARM 0x54000041       ; b.ne .chk_float_arm (+2 words = +8 bytes)
@@ -2160,6 +2199,41 @@ arm_emit_expr:
     mov r11, [r12 + ASTNode.val]
     mov cl, [r11]
 
+    ; Comparisons on floats produce a BOOL (fcmp d0, d1 ; cset x0, cond)
+    movzx edx, byte [r11 + 1]
+    mov r10d, 0x9A9FD7E0       ; default '>'  (GT)
+    cmp cl, '>'
+    jne .fc_not_gt
+    cmp dl, '='
+    jne .fc_emit
+    mov r10d, 0x9A9FB7E0       ; '>=' (GE)
+    jmp .fc_emit
+.fc_not_gt:
+    cmp cl, '<'
+    jne .fc_not_lt
+    mov r10d, 0x9A9F57E0       ; '<'  (MI: false when unordered)
+    cmp dl, '='
+    jne .fc_emit
+    mov r10d, 0x9A9F87E0       ; '<=' (LS)
+    jmp .fc_emit
+.fc_not_lt:
+    cmp cl, '='
+    jne .fc_not_eq
+    mov r10d, 0x9A9F17E0       ; '==' (EQ)
+    jmp .fc_emit
+.fc_not_eq:
+    cmp cl, '!'
+    jne .fc_not_cmp
+    mov r10d, 0x9A9F07E0       ; '!=' (NE)
+.fc_emit:
+    EMIT_ARM 0x1E612000        ; fcmp d0, d1
+    mov r8d, r10d
+    mov rdi, r13
+    mov esi, r8d
+    call emit_dword            ; cset x0, cond
+    EMIT_ARM 0xD28000C1        ; mov x1, #6 (BOOL)
+    jmp .f_arm_exit
+.fc_not_cmp:
     cmp cl, '/'
     jne .chk_f_add_arm
 
@@ -2201,6 +2275,7 @@ arm_emit_expr:
     EMIT_ARM 0x9E660000       ; fmov x0, d0
     EMIT_ARM 0xD2800041       ; mov x1, #2 (tag = 2 FLOAT)
 
+.f_arm_exit:
     mov rax, [r13 + 16]
     mov [rbp - 112], rax      ; float_op_done_fixup
     EMIT_ARM 0x14000000       ; b .done_patch_bin_op_arm
@@ -2249,16 +2324,22 @@ arm_emit_expr:
     je .op_mod
     cmp r8b, '='
     je .op_eq
+    cmp r8b, '!'
+    je .op_ne
     jmp .done_patch_bin_op_arm
 
 .chk_shl_arm:
     cmp r9b, '<'
     je .op_shl_arm
+    cmp r9b, '='
+    je .op_le
     jmp .op_lt
 
 .chk_shr_arm:
     cmp r9b, '>'
     je .op_shr_arm
+    cmp r9b, '='
+    je .op_ge
     jmp .op_gt
 
 .op_band_arm:
@@ -2330,6 +2411,20 @@ arm_emit_expr:
     or eax, r8d
     EMIT_ARM eax
 
+    ; INT_MIN / -1 overflows: trap like the x86-64 backend
+    EMIT_ARM 0xB100041F       ; cmn x0, #1
+    EMIT_ARM 0x540000A1       ; b.ne +5 words (to the sdiv)
+    EMIT_ARM 0xD2F00003       ; movz x3, #0x8000, lsl #48 (INT_MIN)
+    EMIT_ARM 0xEB03005F       ; cmp x2, x3
+    EMIT_ARM 0x54000041       ; b.ne +2 words (over the trap call)
+    mov rax, [armstate + ArmState.overflow_off]
+    sub rax, [r13 + 16]
+    sar rax, 2
+    and eax, 0x03FFFFFF
+    mov r8d, 0x94000000
+    or eax, r8d
+    EMIT_ARM eax              ; bl overflow_trap
+
     ; sdiv x0, x2, x0 -> 0x9AC00C40
     EMIT_ARM 0x9AC00C40
     ; mov x1, #1 -> 0xD2800021
@@ -2361,24 +2456,46 @@ arm_emit_expr:
     ; cmp x2, x0 (0xEB00005F); cset x0, EQ (0x9A9F17E0)
     EMIT_ARM 0xEB00005F
     EMIT_ARM 0x9A9F17E0
-    ; mov x1, #1 -> 0xD2800021
-    EMIT_ARM 0xD2800021
+    ; mov x1, #6 (BOOL result) -> 0xD28000C1
+    EMIT_ARM 0xD28000C1
+    jmp .done_patch_bin_op_arm
+
+.op_ne:
+    ; cmp x2, x0 (0xEB00005F); cset x0, NE (0x9A9F07E0)
+    EMIT_ARM 0xEB00005F
+    EMIT_ARM 0x9A9F07E0
+    ; mov x1, #6 (BOOL result) -> 0xD28000C1
+    EMIT_ARM 0xD28000C1
+    jmp .done_patch_bin_op_arm
+
+.op_le:
+    ; cmp x2, x0 (0xEB00005F); cset x0, LE (0x9A9FC7E0)
+    EMIT_ARM 0xEB00005F
+    EMIT_ARM 0x9A9FC7E0
+    EMIT_ARM 0xD28000C1       ; mov x1, #6 (BOOL result)
+    jmp .done_patch_bin_op_arm
+
+.op_ge:
+    ; cmp x2, x0 (0xEB00005F); cset x0, GE (0x9A9FB7E0)
+    EMIT_ARM 0xEB00005F
+    EMIT_ARM 0x9A9FB7E0
+    EMIT_ARM 0xD28000C1       ; mov x1, #6 (BOOL result)
     jmp .done_patch_bin_op_arm
 
 .op_lt:
     ; cmp x2, x0 (0xEB00005F); cset x0, LT (0x9A9FA7E0)
     EMIT_ARM 0xEB00005F
     EMIT_ARM 0x9A9FA7E0
-    ; mov x1, #1 -> 0xD2800021
-    EMIT_ARM 0xD2800021
+    ; mov x1, #6 (BOOL result) -> 0xD28000C1
+    EMIT_ARM 0xD28000C1
     jmp .done_patch_bin_op_arm
 
 .op_gt:
     ; cmp x2, x0 (0xEB00005F); cset x0, GT (0x9A9FD7E0)
     EMIT_ARM 0xEB00005F
     EMIT_ARM 0x9A9FD7E0
-    ; mov x1, #1 -> 0xD2800021
-    EMIT_ARM 0xD2800021
+    ; mov x1, #6 (BOOL result) -> 0xD28000C1
+    EMIT_ARM 0xD28000C1
     jmp .done_patch_bin_op_arm
 
 .done_patch_bin_op_arm:
@@ -2419,6 +2536,18 @@ arm_emit_expr:
     cmp al, '9'
     jg .normal_un_op_arm
 
+    ; a literal containing '.' is a float: take the generic path
+    mov rdi, [r12 + ASTNode.child1]
+    xor esi, esi
+.neg_scan_arm:
+    cmp rsi, [rdi + ASTNode.val_len]
+    jge .neg_int_lit_arm
+    cmp byte [rbx + rsi], '.'
+    je .normal_un_op_arm
+    inc rsi
+    jmp .neg_scan_arm
+.neg_int_lit_arm:
+
     mov rdi, rbx
     mov rcx, [r12 + ASTNode.child1]
     mov rcx, [rcx + ASTNode.val_len]
@@ -2426,14 +2555,33 @@ arm_emit_expr:
     mov r8, [r12 + ASTNode.line]
     call parse_int_literal
 
+    ; rax = magnitude; materialise -magnitude as a full 64-bit constant
+    neg rax
+    mov rbx, rax
+    mov eax, ebx
     and eax, 0xFFFF
     shl eax, 5
-    mov r8d, 0xD2800000
-    or eax, r8d
+    or eax, 0xD2800000        ; movz x0, #imm16
     EMIT_ARM eax
-    mov eax, 0xD2800021
+    mov rax, rbx
+    shr rax, 16
+    and eax, 0xFFFF
+    shl eax, 5
+    or eax, 0xF2A00000        ; movk x0, #imm16, lsl #16
     EMIT_ARM eax
-    EMIT_ARM 0xCB0003E0
+    mov rax, rbx
+    shr rax, 32
+    and eax, 0xFFFF
+    shl eax, 5
+    or eax, 0xF2C00000        ; movk x0, #imm16, lsl #32
+    EMIT_ARM eax
+    mov rax, rbx
+    shr rax, 48
+    and eax, 0xFFFF
+    shl eax, 5
+    or eax, 0xF2E00000        ; movk x0, #imm16, lsl #48
+    EMIT_ARM eax
+    EMIT_ARM 0xD2800021       ; mov x1, #1 (INT tag)
     jmp .done
 
 .do_addr_arm:
@@ -2509,7 +2657,12 @@ arm_emit_expr:
 .normal_un_op_arm:
     mov rdi, [r12 + ASTNode.child1]
     call arm_emit_expr
-    EMIT_ARM 0xCB0003E0
+    ; floats (tag 2) flip the sign bit, everything else is an integer negate
+    EMIT_ARM 0xF100083F       ; cmp x1, #2
+    EMIT_ARM 0x54000061       ; b.ne +3 words (to the integer negate)
+    EMIT_ARM 0xD2410000       ; eor x0, x0, #0x8000000000000000
+    EMIT_ARM 0x14000002       ; b +2 words (over the integer negate)
+    EMIT_ARM 0xCB0003E0       ; neg x0, x0
     jmp .done
 
 .e_call:
@@ -2888,6 +3041,7 @@ arm_emit_expr:
     mov rdi, rbx
     call arm_emit_expr        ; x0 = val, x1 = tag
     pop rbx
+    call arm_emit_bool_conv   ; BOOL -> "True"/"False" string
 
     ; Pop the current buffer cursor into x2, preserving x0=value and x1=tag.
     EMIT_ARM 0xF84107E2
@@ -2973,6 +3127,7 @@ arm_emit_expr:
 .call_print:
     mov rdi, [r12 + ASTNode.child1]
     call arm_emit_expr        ; x0 = val, x1 = tag
+    call arm_emit_bool_conv   ; BOOL -> "True"/"False" string
 
     EMIT_ARM 0xF100143F       ; cmp x1, #5 (DICT)
     mov rax, [r13 + 16]

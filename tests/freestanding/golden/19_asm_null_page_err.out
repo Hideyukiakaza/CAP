@@ -1,0 +1,5 @@
+EXIT: 1
+STDOUT:
+STDERR:
+MemoryError: asm block accesses the null page (address below 0x1000) (line 5)
+  hint: load a valid address into the base register first, e.g. 'mov rdi, 0x20000'

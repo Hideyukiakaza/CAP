@@ -1,0 +1,6 @@
+fn main():
+    for i in range(3):
+        p = alloc(8)
+        if p == 0:
+            return 1
+    return 0

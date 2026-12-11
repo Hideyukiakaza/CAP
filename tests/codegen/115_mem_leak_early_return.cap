@@ -1,0 +1,11 @@
+fn f(n):
+    p = alloc(8)
+    if p == 0:
+        return 1
+    if n > 1:
+        return 2
+    free(p)
+    return 0
+
+fn main():
+    return f(1)

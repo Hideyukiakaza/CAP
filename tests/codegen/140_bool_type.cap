@@ -1,0 +1,22 @@
+a = 3
+b = 5
+print(True)
+print(False)
+print(a < b)
+print(a > b)
+print(a == 3)
+ok = a != b
+print(ok)
+print(f"v={ok} w={a < b} n={a}")
+print(True + 1)
+print(a + (a < b))
+print(a < 5 == True)
+if ok:
+    print("yes")
+n = 0
+while true:
+    n = n + 1
+    if n > 2:
+        break
+print(n)
+print([1, 2])

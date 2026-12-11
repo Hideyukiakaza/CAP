@@ -49,6 +49,10 @@ kw_asm:    db "asm", 0
 kw_import: db "import", 0
 kw_range:  db "range", 0
 kw_naked:  db "naked", 0
+kw_true_c:  db "True", 0
+kw_true_l:  db "true", 0
+kw_false_c: db "False", 0
+kw_false_l: db "false", 0
 
 section .bss
 global lexer_tokens, lexer_token_count, lexer_token_idx, line_num
@@ -1198,6 +1202,10 @@ lookup_keyword:
     CHECK_KW kw_import, KW_IMPORT
     CHECK_KW kw_range, KW_RANGE
     CHECK_KW kw_naked, KW_NAKED
+    CHECK_KW kw_true_c, KW_TRUE
+    CHECK_KW kw_true_l, KW_TRUE
+    CHECK_KW kw_false_c, KW_FALSE
+    CHECK_KW kw_false_l, KW_FALSE
 
     xor rax, rax
     pop r13
@@ -1219,23 +1227,16 @@ emit_token:
     push rdi
     push rsi
     push rdx
+    push rcx                       ; callers keep live values in rcx across emit_token
     imul rdi, r12, Token_size
     call malloc_bytes
-    mov rdi, rax
-    mov rsi, [lexer_tokens]
-    imul rdx, [lexer_token_count], Token_size
-    push rdi
-    xor rcx, rcx
-.copy_loop:
-    cmp rcx, rdx
-    jge .copy_done
-    mov r8b, [rsi + rcx]
-    mov [rdi + rcx], r8b
-    inc rcx
-    jmp .copy_loop
-.copy_done:
-    pop rdi
+    mov rdi, rax                   ; new buffer
+    mov rsi, [lexer_tokens]        ; old buffer
     mov [lexer_tokens], rdi
+    imul rcx, [lexer_token_count], Token_size
+    cld
+    rep movsb
+    pop rcx
     pop rdx
     pop rsi
     pop rdi

@@ -1,0 +1,5 @@
+EXIT: 101
+STDOUT:
+8
+STDERR:
+RuntimeError: type mismatch in arithmetic operation

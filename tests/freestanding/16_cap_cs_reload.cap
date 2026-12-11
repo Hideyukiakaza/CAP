@@ -1,4 +1,4 @@
-/*/ Expected: EXCEPTION: vector=0 err=0x0000000000000000 rip=0x0000000000100E7C
+/*/ Expected: EXCEPTION: vector=0 err=0x0000000000000000 rip=0x0000000000100E7D
 /*/ Gate packing formula: see spec/runtime.md
 /*/ GDT descriptors: Code 0x08 = 0x00AF9A000000FFFF, Data 0x10 = 0x00CF92000000FFFF
 naked fn de_handler():

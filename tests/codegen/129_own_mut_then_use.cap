@@ -1,0 +1,9 @@
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    r = &mut p
+    print(p)
+    print(r)
+    free(p)
+    return 0

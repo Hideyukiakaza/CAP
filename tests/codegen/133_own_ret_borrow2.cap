@@ -1,0 +1,9 @@
+fn f():
+    p = alloc(8)
+    if p == 0:
+        return 0
+    defer free(p)
+    return &p
+
+fn main():
+    return 0

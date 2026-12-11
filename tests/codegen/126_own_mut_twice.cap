@@ -1,0 +1,10 @@
+fn two(a, b):
+    return 0
+
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    two(&mut p, &p)
+    free(p)
+    return 0

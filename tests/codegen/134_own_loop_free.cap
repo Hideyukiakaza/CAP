@@ -1,0 +1,7 @@
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    for i in range(3):
+        free(p)
+    return 0

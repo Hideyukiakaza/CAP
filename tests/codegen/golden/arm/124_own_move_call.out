@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: 'p' was moved earlier and can no longer be used (line 10)
+  hint: pass '&p' (or '&mut p') to lend the pointer instead of moving it

@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: 'p' cannot be used while it is mutably borrowed (line 6)
+  hint: use the mutable borrow only, or stop using it before touching the pointer again

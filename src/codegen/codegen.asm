@@ -26,6 +26,7 @@ endstruc
 
 section .data
 err_no_main: db "NameError: main function not found", 10, 0
+err_code_too_big: db "CompileError: generated code exceeds the 64 MB code buffer limit", 10, 0
 err_freestanding_no_main: db "SyntaxError: freestanding targets require 'fn main()' or 'naked fn main()' (line 1)", 10, 0
 s_main_name: db "main", 0
 s_zero_str: db "0", 0
@@ -112,6 +113,7 @@ chart_table:
 
 section .text
 global compile_program
+%define CODE_BUF_CAP 64 * 1024 * 1024
 global create_code_buf, emit_byte, emit_dword, emit_qword, emit_bytes, patch_dword
 global find_symbol_offset, add_symbol, add_symbol_type, find_symbol_entry
 global find_struct_decl, find_struct_field, resolve_field_access
@@ -119,6 +121,7 @@ global fn_sym_init, add_fn_symbol, find_fn_symbol
 
 extern malloc_bytes, str_ncmp, str_len, print_err, print_err_bytes, print_err_num, sys_exit, create_ast_node
 
+global print_node_line_suffix
 print_node_line_suffix:
     push rbp
     mov rbp, rsp
@@ -147,6 +150,7 @@ print_node_line_suffix:
     ret
 extern write_elf64_binary
 extern x86_emit_program, arm_emit_program
+extern memsafe_check_fn
 
 create_code_buf:
     push rbp
@@ -158,10 +162,10 @@ create_code_buf:
     call malloc_bytes
     mov rbx, rax
 
-    mov rdi, 1024 * 1024     ; 1 MB buffer
+    mov rdi, CODE_BUF_CAP    ; virtual reservation; untouched pages cost nothing
     call malloc_bytes
     mov [rbx + CodeBuf.ptr], rax
-    mov qword [rbx + CodeBuf.cap], 1024 * 1024
+    mov qword [rbx + CodeBuf.cap], CODE_BUF_CAP
     mov qword [rbx + CodeBuf.len], 0
 
     mov rax, rbx
@@ -172,8 +176,10 @@ create_code_buf:
 
 emit_byte:
     push rbx
-    mov rbx, [rdi + CodeBuf.ptr]
-    add rbx, [rdi + CodeBuf.len]
+    mov rbx, [rdi + CodeBuf.len]
+    cmp rbx, [rdi + CodeBuf.cap]
+    jae emit_overflow
+    add rbx, [rdi + CodeBuf.ptr]
     mov [rbx], sil
     inc qword [rdi + CodeBuf.len]
     pop rbx
@@ -181,6 +187,10 @@ emit_byte:
 
 emit_dword:
     push rbx
+    mov rbx, [rdi + CodeBuf.len]
+    add rbx, 4
+    cmp rbx, [rdi + CodeBuf.cap]
+    ja emit_overflow
     mov rbx, [rdi + CodeBuf.ptr]
     add rbx, [rdi + CodeBuf.len]
     mov [rbx], esi
@@ -190,12 +200,23 @@ emit_dword:
 
 emit_qword:
     push rbx
+    mov rbx, [rdi + CodeBuf.len]
+    add rbx, 8
+    cmp rbx, [rdi + CodeBuf.cap]
+    ja emit_overflow
     mov rbx, [rdi + CodeBuf.ptr]
     add rbx, [rdi + CodeBuf.len]
     mov [rbx], rsi
     add qword [rdi + CodeBuf.len], 8
     pop rbx
     ret
+
+; The code buffer is full: fail cleanly instead of writing past its end.
+emit_overflow:
+    mov rsi, err_code_too_big
+    call print_err
+    mov rdi, 1
+    call sys_exit
 
 emit_bytes:
     push rbp
@@ -934,6 +955,11 @@ semantic_check_fn:
     mov rsi, [r13 + ASTNode.child2]
     call semantic_check_stmts
 
+    cmp qword [in_naked_fn], 1
+    je .skip_memsafe
+    mov rdi, r13
+    call memsafe_check_fn
+.skip_memsafe:
     mov qword [in_naked_fn], 0
 
     pop r15

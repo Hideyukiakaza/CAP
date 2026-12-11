@@ -26,6 +26,16 @@ Compile-time errors occur during tokenization, parsing, or semantic analysis/cod
 | `NameError` | `NameError: main function not found` | Source file lacks a top-level `main` function declaration in decls-only hosted mode. |
 | `TypeError` | `TypeError: cannot access field '<field>': '<var>' is not a struct (line <L>)` | Field access on a non-struct type or scalar literal (e.g. `10.x`). Includes hint for unannotated struct parameters (`struct parameters need an annotation, e.g. p: Point`). |
 | `TypeError` | `TypeError: struct '<struct>' has no field '<field>' (line <L>)` | Accessing a field that does not exist on the target struct. |
+| `MemoryError` | `MemoryError: '<var>' may be null: alloc() can fail, and its result is used before being checked (line <L>)` | Dereferencing or passing an `alloc()` result before comparing it with `0`. |
+| `MemoryError` | `MemoryError: '<var>' is used after it was freed (line <L>)` / `is freed twice` | Use after `free`, or double `free` (a `defer free(p)` counts as the free). |
+| `MemoryError` | `MemoryError: '<var>' is allocated here but never freed (line <L>)` | Leak at function end or early `return`; also `allocated inside a loop but not freed in the same iteration` and `overwritten before its allocation was freed`. |
+| `MemoryError` | `MemoryError: alloc() size must be greater than 0 (line <L>)` | `alloc(0)`. |
+| `MemoryError` | `MemoryError: '<var>' was moved earlier and can no longer be used (line <L>)` | Using a pointer after `q = p` or after passing it by value. Also `cannot be moved: a deferred free() still owns it`. |
+| `MemoryError` | `MemoryError: '<var>' cannot be moved or freed while a borrow of it is still in use (line <L>)` | `free(p)`, a move, or `return p` while a `&p`/`&mut p` borrow is used later. |
+| `MemoryError` | `MemoryError: '<var>' cannot be mutably borrowed while another borrow of it is in use (line <L>)` | `&mut p` together with another live borrow (or in the same call as another use of `p`); also `cannot be borrowed while it is mutably borrowed` and `cannot be used while it is mutably borrowed`. |
+| `MemoryError` | `MemoryError: cannot return a borrow of a local pointer (line <L>)` | `return &p` or returning a variable that holds a borrow. |
+| `MemoryError` | `MemoryError: '<var>' is moved or freed inside a loop but allocated outside it (line <L>)` | Move or free in a loop body without a closing `break`/`return`. |
+| `MemoryError` | `MemoryError: asm block accesses the null page (address below 0x1000) (line <L>)` | A memory operand in an `asm:` block provably addresses below `0x1000`. |
 
 ## CLI Errors
 

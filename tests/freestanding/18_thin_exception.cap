@@ -1,4 +1,4 @@
-/*/ Expected: EXCEPTION: vector=0 err=0x0000000000000000 rip=0x0000000000100652
+/*/ Expected: EXCEPTION: vector=0 err=0x0000000000000000 rip=0x0000000000100653
 naked fn de_handler():
     asm:
         mov r12, [rsp]

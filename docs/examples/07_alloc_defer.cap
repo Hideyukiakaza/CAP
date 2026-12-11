@@ -1,2 +1,6 @@
 ptr = alloc(16)
+if ptr == 0:
+    print("allocation failed")
+    return 1
 print("Allocated memory successfully")
+free(ptr)

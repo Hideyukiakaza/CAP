@@ -1,4 +1,4 @@
-/*/ Expected: EXCEPTION: vector=0 err=0x0000000000000000 rip=0x0000000000100DF1
+/*/ Expected: EXCEPTION: vector=0 err=0x0000000000000000 rip=0x0000000000100DF2
 /*/ Gate packing formula: see spec/runtime.md
 /*/ lgdt is omitted here because the freestanding boot stub GDT is already active with selectors 0x08 (code) and 0x10 (data).
 naked fn de_handler():

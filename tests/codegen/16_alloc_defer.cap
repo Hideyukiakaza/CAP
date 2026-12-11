@@ -1,5 +1,8 @@
 fn compute(n):
     p = alloc(64)
+    if p == 0:
+        return 1
+    defer free(p)
     defer print(1)
     defer print(2)
     if n > 5:

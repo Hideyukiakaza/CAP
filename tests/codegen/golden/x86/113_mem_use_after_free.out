@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: 'p' is used after it was freed (line 6)
+  hint: do not touch a pointer after free(); set it to 0 afterwards, or move free() after its last use

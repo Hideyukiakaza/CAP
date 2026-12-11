@@ -148,8 +148,65 @@ print(f"Point x={p.x}, y={p.y}")
 
 ```cap
 ptr = alloc(16)
+if ptr == 0:
+    print("allocation failed")
+    return 1
 print("Allocated memory successfully")
+free(ptr)
 ```
+
+### Booleans
+
+`True` and `False` are keywords (the lowercase spellings `true` and `false` are accepted too) with their own runtime type tag (`BOOL = 6`). Comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`) produce booleans, and `print` and f-strings display them as `True` and `False`:
+
+```cap
+n = 0
+while True:
+    print("hi there!!!")
+    n = n + 1
+    if n == 3:
+        break
+```
+
+In arithmetic and comparisons a boolean behaves like the integer `1` or `0`, so `True + 1` is `2` and `a + (a < b)` works; the result of such arithmetic is an integer. Booleans print as `True`/`False` inside lists and dictionaries too. Bitwise operators on booleans return integers. Comparisons also work on floats (`2.5 < 3.5`); comparing an int with a float is still a type error. Because they are keywords, `True`, `False`, `true` and `false` can no longer be used as variable or function names.
+
+### Memory-Safety Diagnostics
+
+The compiler checks every function for common memory mistakes and rejects the program with a `MemoryError` plus a hint (compile-time, exit code 1):
+
+- `alloc()` result dereferenced (`p[i]`, `p.field`, or passed to a user function) before being compared with `0`.
+- Use after `free(p)`, and freeing the same pointer twice (`defer free(p)` counts as a free).
+- Leaks: a block never freed at function end, on an early `return`, inside a loop iteration, or overwritten by a second `alloc`.
+- `alloc(0)`.
+- In `asm:` blocks (all targets, including `--freestanding`): a memory operand whose address is provably below `0x1000`, tracked through `mov reg, imm` and `xor reg, reg` inside the block.
+
+### Ownership and Borrowing
+
+For pointers returned by `alloc()`, the compiler enforces Rust-style ownership rules inside each function:
+
+- **Move:** `q = p` and passing `p` by value to a function move ownership. Any later mention of `p` is `MemoryError: 'p' was moved earlier and can no longer be used`. Moving a pointer that has a `defer free(p)` registered is rejected.
+- **Borrow:** `&p` is a shared borrow and `&mut p` a mutable borrow (`&mut` is accepted wherever unary `&` is). A borrow lives from its creation to its last use, either as a call argument (the call itself) or through a variable such as `r = &p` (until `r` is last mentioned in its block).
+- **Aliasing rules:** any number of shared borrows may be in use, but a mutable borrow excludes all others, and the owner cannot be used while it is mutably borrowed.
+- **Lifetimes:** the owner cannot be moved or freed while a borrow is still in use, and a borrow of a local pointer cannot be returned.
+- **Loops:** a pointer allocated outside a loop cannot be moved or freed in the loop body unless the body ends with `break`/`return`.
+
+```cap
+fn peek(x):
+    return 0
+
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    peek(&p)
+    peek(&mut p)
+    free(p)
+    return 0
+```
+
+Callee parameters are not tracked: a function that receives a pointer by value is assumed to take ownership of it, and the checker does not verify what the callee does with it.
+
+The analysis is intraprocedural and conservative; it does not follow pointers through other functions, structs or aliases (aliasing or returning a pointer stops tracking it). It is a lint-level safety net, not a proof of memory safety. Freestanding mode has no `alloc`/`free`, so only the `asm:` check applies there.
 
 ```cap
 fn test():
