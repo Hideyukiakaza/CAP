@@ -1,0 +1,11 @@
+fn make():
+    p = alloc(8)
+    if p == 0:
+        return 0
+    return p
+
+fn main():
+    q = make()
+    x = q[0]
+    free(q)
+    return 0

@@ -1,0 +1,11 @@
+struct Point:
+    x: int
+    y: int
+
+s = 0
+i = 0
+while i < 3000000:
+    p = Point{x: i, y: 2}
+    s = s + p.x + p.y
+    i = i + 1
+print(s)

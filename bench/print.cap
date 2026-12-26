@@ -1,0 +1,4 @@
+i = 0
+while i < 2000000:
+    print(f"HI {i}")
+    i = i + 1

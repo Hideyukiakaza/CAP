@@ -27,6 +27,14 @@ s_bars:              db "bars", 0
 s_len:               db "len", 0
 s_input:             db "input", 0
 s_fstring:           db "fstring", 0
+fstr_write_code:
+    db 0x48,0x89,0xC6, 0x48,0x89,0xC2          ; mov rsi,rax ; mov rdx,rax
+    db 0x80,0x3A,0x00, 0x74,0x05               ; .l: cmp byte[rdx],0 ; je .done
+    db 0x48,0xFF,0xC2, 0xEB,0xF6               ; inc rdx ; jmp .l
+    db 0xC6,0x02,0x0A, 0x48,0x29,0xF2          ; mov byte[rdx],10 ; sub rdx,rsi
+    db 0x48,0xFF,0xC2                          ; inc rdx
+    db 0xBF,1,0,0,0, 0xB8,1,0,0,0, 0x0F,0x05   ; mov edi,1 ; mov eax,1 ; syscall
+fstr_write_code_end:
 s_free:              db "free", 0
 s_main:              db "main", 0
 s_syscall:           db "syscall", 0
@@ -41,10 +49,12 @@ section .text
 global x86_emit_program
 extern emit_byte, emit_dword, emit_qword, emit_bytes, patch_dword
 extern _stub_x86_format_value_call_int_off, _stub_x86_print_list_fmt_off, _stub_x86_print_dict_fmt_off, _stub_x86_print_dict_list_off, _stub_x86_print_dict_self_off
+extern tc_saw_input, x86_fast_emit
 extern emit_x86_bars, emit_x86_window, emit_x86_iws, emit_x86_write, emit_x86_print_int, emit_x86_print_float, emit_x86_print_str, emit_x86_div_zero_trap, emit_x86_overflow_trap, emit_x86_alloc, emit_x86_free, emit_x86_input, emit_x86_type_mismatch_trap, emit_x86_format_int, emit_x86_format_value, emit_x86_oob_trap, emit_x86_print_list, emit_x86_dict_missing_trap, emit_x86_print_dict, emit_x86_bool_str
 extern sym_init, add_symbol, add_symbol_type, find_symbol_entry, find_symbol_offset
 extern find_struct_decl, find_struct_field, resolve_field_access
 extern fn_sym_init, add_fn_symbol, find_fn_symbol
+extern fx_pflt
 extern print_err, print_err_bytes, sys_exit, str_ncmp, parse_dec_int, parse_int_literal, parse_float_literal
 extern boot_thin_header
 extern chart_lookup
@@ -59,6 +69,8 @@ struc X86State
     .div_zero_off: resq 1
     .overflow_off: resq 1
     .alloc_off:    resq 1
+    .fstr_stack:   resq 1
+    .fstr_size:    resq 1
     .free_off:     resq 1
     .input_off:    resq 1
     .type_mismatch_off: resq 1
@@ -499,7 +511,20 @@ x86_emit_fn:
     mov rax, [r13 + 16]      ; len
     mov [xstate + X86State.fn_main_off], rax
 .not_main:
-
+    ; Typed fast tier: pure-int functions get untagged register code.
+    cmp qword [xstate + X86State.target_mode], TARGET_X86_64
+    jne .not_fast
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, [xstate + X86State.print_int_off]
+    mov rcx, [xstate + X86State.div_zero_off]
+    mov r8, [xstate + X86State.overflow_off]
+    mov rax, [xstate + X86State.print_float_off]
+    mov [fx_pflt], rax
+    call x86_fast_emit
+    test eax, eax
+    jnz .fast_done
+.not_fast:
     cmp qword [r12 + ASTNode.extra], 1
     je .naked_fn_body
 
@@ -716,6 +741,15 @@ x86_emit_fn:
     pop rbp
     ret
 
+.fast_done:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+
 .naked_fn_body:
     mov rdi, [r12 + ASTNode.child2]
     call x86_emit_stmt
@@ -761,6 +795,15 @@ x86_static_int:
     xor eax, eax
     test rdi, rdi
     jz .si_ret
+    ; Whole-program inference (typeck.asm) proved this value is an int. Not used
+    ; when the program reads input(): those values are still validated at run time.
+    cmp qword [rdi + ASTNode.ty], TY_INT
+    jne .si_old
+    cmp qword [tc_saw_input], 0
+    jne .si_old
+    mov eax, 1
+    jmp .si_ret
+.si_old:
     mov rbx, rdi
     mov rcx, [rbx + ASTNode.type]
     cmp rcx, AST_LITERAL
@@ -2117,6 +2160,110 @@ x86_emit_stmt:
     ret
 
 
+; rdi = f-string CALL node -> rax = upper bound of the bytes it can produce (NUL included),
+; or 0 when a part can be arbitrarily long (string, list, dict, unknown type) or runs code
+; (a call). Only the bounded case is formatted on the stack.
+fstr_bound:
+    push rbx
+    push r12
+    mov rbx, [rdi + ASTNode.child1]
+    xor r12d, r12d
+    add r12, 1
+.lp:
+    test rbx, rbx
+    jz .done
+    mov rdi, rbx
+    call fstr_part_bound
+    test rax, rax
+    jz .unbounded
+    add r12, rax
+    mov rbx, [rbx + ASTNode.next]
+    jmp .lp
+.done:
+    mov rax, r12
+    jmp .out
+.unbounded:
+    xor eax, eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; rdi = part -> rax = max bytes, 0 = unbounded
+fstr_part_bound:
+    push rbx
+    mov rbx, rdi
+    mov rax, [rbx + ASTNode.type]
+    cmp rax, AST_LITERAL
+    je .lit
+    ; any other expression: no calls anywhere inside, and a scalar type
+    mov rdi, rbx
+    call fstr_pure
+    test eax, eax
+    jz .unb
+    mov rax, [rbx + ASTNode.ty]
+    cmp rax, TY_INT
+    je .int
+    cmp rax, TY_BOOL
+    je .bool
+    cmp rax, TY_FLOAT
+    je .flt
+.unb:
+    xor eax, eax
+    jmp .out
+.lit:
+    mov rax, [rbx + ASTNode.val_len]
+    cmp rax, 24
+    jae .out
+    mov eax, 24
+    jmp .out
+.int:
+    mov eax, 24
+    jmp .out
+.bool:
+    mov eax, 8
+    jmp .out
+.flt:
+    mov eax, 64
+.out:
+    pop rbx
+    ret
+
+; rdi = expression -> eax 1 if it only uses identifiers, literals and operators (no calls)
+fstr_pure:
+    test rdi, rdi
+    jnz .go
+    mov eax, 1
+    ret
+.go:
+    push rbx
+    mov rbx, rdi
+    mov rax, [rbx + ASTNode.type]
+    cmp rax, AST_IDENT
+    je .yes
+    cmp rax, AST_LITERAL
+    je .yes
+    cmp rax, AST_BIN_OP
+    je .rec
+    cmp rax, AST_UN_OP
+    je .rec
+    xor eax, eax
+    jmp .out
+.rec:
+    mov rdi, [rbx + ASTNode.child1]
+    call fstr_pure
+    test eax, eax
+    jz .out
+    mov rdi, [rbx + ASTNode.child2]
+    call fstr_pure
+    jmp .out
+.yes:
+    mov eax, 1
+.out:
+    pop rbx
+    ret
+
+
 x86_emit_expr:
     push rbp
     mov rbp, rsp
@@ -2813,6 +2960,19 @@ x86_emit_expr:
     mov esi, eax
     call emit_dword
 
+    ; Inferred int (typeck.asm): the tag is a compile-time constant, so skip
+    ; the stack reload and set it directly. Programs reading input() keep the load.
+    cmp qword [r12 + ASTNode.ty], TY_INT
+    jne .ident_load_tag
+    cmp qword [tc_saw_input], 0
+    jne .ident_load_tag
+    mov rdi, r13
+    mov sil, 0xBA
+    call emit_byte
+    mov esi, 1
+    call emit_dword          ; mov edx, 1 (INT tag)
+    jmp .done
+.ident_load_tag:
     ; mov rdx, [rbp - off - 8] (48 8B 95 <32-bit disp>)
     mov rdi, r13
     mov sil, 0x48
@@ -4848,6 +5008,18 @@ x86_emit_expr:
     jmp .done
 
 .call_fstring:
+    cmp qword [xstate + X86State.fstr_stack], 0
+    je .fstr_heap
+    mov qword [xstate + X86State.fstr_stack], 0   ; only the outermost f-string of a print
+    mov rdi, r13
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x89
+    call emit_byte
+    mov sil, 0xE0
+    call emit_byte           ; mov rax, rsp  (the buffer reserved by the print statement)
+    jmp .fstr_buf_ready
+.fstr_heap:
     mov rdi, r13
     mov sil, 0x48
     call emit_byte
@@ -4866,6 +5038,7 @@ x86_emit_expr:
     sub rax, rcx
     mov esi, eax
     call emit_dword          ; call alloc_off -> rax = buf_ptr
+.fstr_buf_ready:
 
     mov rdi, r13
     mov sil, 0x50
@@ -5015,6 +5188,95 @@ x86_emit_expr:
     jmp .done
 
 .call_print:
+    ; print(f"...") formats into a stack buffer: no mmap, no page fault, nothing to free
+    mov rax, [r12 + ASTNode.child1]
+    test rax, rax
+    jz .print_generic
+    cmp qword [rax + ASTNode.type], AST_CALL
+    jne .print_generic
+    cmp qword [rax + ASTNode.val_len], 7
+    jne .print_generic
+    mov rdi, [rax + ASTNode.val]
+    mov rsi, s_fstring
+    mov rdx, 7
+    call str_ncmp
+    test rax, rax
+    jnz .print_generic
+    ; bounded f-string (every part has a known maximum width): format on the stack
+    mov rdi, [r12 + ASTNode.child1]
+    call fstr_bound           ; rax = byte bound, or 0 when some part can be arbitrarily long
+    test rax, rax
+    jz .print_fstr_heap
+    add rax, 31
+    and rax, -16
+    mov [xstate + X86State.fstr_size], rax
+    mov rdi, r13
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x81
+    call emit_byte
+    mov sil, 0xEC
+    call emit_byte
+    mov rsi, [xstate + X86State.fstr_size]
+    call emit_dword           ; sub rsp, size   (the f-string buffer)
+    mov qword [xstate + X86State.fstr_stack], 1
+    mov rdi, [r12 + ASTNode.child1]
+    call x86_emit_expr        ; rax = buffer, rdx = 3 (string)
+    mov qword [xstate + X86State.fstr_stack], 0
+    ; the buffer is ours: overwrite the NUL with '\n' and issue a single write
+    mov rdi, r13
+    mov rsi, fstr_write_code
+    mov rdx, fstr_write_code_end - fstr_write_code
+    call emit_bytes
+    mov rdi, r13
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x81
+    call emit_byte
+    mov sil, 0xC4
+    call emit_byte
+    mov rsi, [xstate + X86State.fstr_size]
+    call emit_dword           ; add rsp, size
+    jmp .done
+.print_fstr_heap:
+    ; unbounded f-string: heap buffer as before, but freed right after printing
+    mov rdi, [r12 + ASTNode.child1]
+    call x86_emit_expr        ; rax = heap buffer, rdx = 3
+    mov rdi, r13
+    mov sil, 0x50
+    call emit_byte            ; push rax
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x89
+    call emit_byte
+    mov sil, 0xC7
+    call emit_byte            ; mov rdi, rax
+    mov sil, 0x48
+    call emit_byte
+    mov sil, 0x31
+    call emit_byte
+    mov sil, 0xF6
+    call emit_byte            ; xor rsi, rsi
+    mov sil, 0xE8
+    call emit_byte
+    mov rax, [xstate + X86State.print_str_off]
+    mov rcx, [r13 + 16]
+    add rcx, 4
+    sub rax, rcx
+    mov esi, eax
+    call emit_dword           ; call print_str
+    mov sil, 0x5F
+    call emit_byte            ; pop rdi
+    mov sil, 0xE8
+    call emit_byte
+    mov rax, [xstate + X86State.free_off]
+    mov rcx, [r13 + 16]
+    add rcx, 4
+    sub rax, rcx
+    mov esi, eax
+    call emit_dword           ; call free
+    jmp .done
+.print_generic:
     mov rdi, [r12 + ASTNode.child1]
     call x86_emit_expr        ; rax = val, rdx = tag at runtime
     call x86_emit_bool_conv   ; BOOL -> "True"/"False" string

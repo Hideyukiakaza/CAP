@@ -1,0 +1,6 @@
+fn main():
+    s = 0
+    for i in range(300000000):
+        s = s + (i % 7)
+    print(s)
+    return 0

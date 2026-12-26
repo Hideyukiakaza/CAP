@@ -1,0 +1,16 @@
+fn make():
+    p = alloc(8)
+    if p == 0:
+        return 0
+    return p
+
+fn make2():
+    q = make()
+    return q
+
+fn main():
+    r = make2()
+    if r == 0:
+        return 1
+    free(r)
+    return 0

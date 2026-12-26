@@ -26,6 +26,13 @@
 - Compiler: dead-code elimination after `return`/`break` (x86-64 and ARM64); x86-64 peephole replacing push/pop with `mov rcx, rax; mov r8, rdx` when the right operand is a literal or identifier; x86-64 tag-check elision for operators with provably-int operands. Freestanding goldens updated: fault `rip` values shift by one byte because of the new code layout. Tests 109_dce, 110_peephole_tags, 111_peephole_mismatch.
 - Documentation: added no-LLVM optimization ideas to the roadmap.
 
+## [0.1.4] - 2026-12-26
+
+- x86-64 fast tier: self-recursion inlining, constant integer arrays, floats (`+ - *`, printing), integer struct locals, faster constant division.
+- One system call per printed f-string line.
+- Added `install.sh` and `bench/`.
+- Known issue: on the dynamic tier, reassigning a struct from its own fields reads the new struct.
+
 ## [0.1.3] - 2026-12-05
 
 - Added recursive list, dictionary, and nested-collection formatting in f-strings for x86-64 and ARM64.

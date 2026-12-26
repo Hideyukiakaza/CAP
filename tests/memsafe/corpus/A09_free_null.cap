@@ -1,0 +1,4 @@
+fn main():
+    p = 0
+    free(p)
+    return 0

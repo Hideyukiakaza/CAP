@@ -1,10 +1,13 @@
-# CAP Programming Language (v0.1.3)
+<p align="center"><img src="docs/logo.png" alt="CAP logo" width="180"></p>
+
+# CAP Programming Language (v0.1.4)
 
 CAP is a compiled systems programming language featuring Python-like syntax, dynamic runtime type tagging, and direct machine code emission into ELF executables without intermediate compiler passes or LLVM. It aims for fast compilation and predictable native binaries; it does not claim C-level execution speed (see [Known Limitations](#10-known-limitations-and-roadmap)).
 
 ## Table of Contents
 - [1. Vision and Goals](#1-vision-and-goals)
 - [2. Quick Example](#2-quick-example)
+- [Current Speed](#current-speed)
 - [3. Installation](#3-installation)
 - [4. Using the Compiler](#4-using-the-compiler)
 - [5. Language Reference Summary](#5-language-reference-summary)
@@ -37,7 +40,7 @@ This opens a 400x200 window showing five vertical bars corresponding to the list
 - *Goal:* Provide seamless inline assembly (`asm:`) with zero compiler frame overhead for OS kernels and drivers.
 - *Goal:* Keep the core toolchain self-contained in pure NASM x86-64 assembly without external C runtime dependencies.
 
-**Current Status:** Release `v0.1.3` (Alpha) targeting Linux x86-64 hosts.
+**Current Status:** Release `v0.1.4` (Alpha) targeting Linux x86-64 hosts.
 
 ---
 
@@ -47,7 +50,7 @@ Small hosted scripts need no `main` wrapper; CAP is not a Python subset.
 
 Source file (`docs/examples/01_hello.cap`):
 ```cap
-print("Hello, CAP v0.1.3!")
+print("Hello, CAP v0.1.4!")
 ```
 
 Compile and run:
@@ -58,14 +61,37 @@ Compile and run:
 
 Actual output:
 ```
-Hello, CAP v0.1.3!
+Hello, CAP v0.1.4!
 ```
 
 *Note:* `fn main():` still works for hosted targets, and is strictly required for freestanding targets (`--freestanding`) and `naked fn main():`.
 
 ---
 
+## Current Speed
+
+Measured December 2026 on an Intel Core i3-6100T (3.20 GHz), Cutefish 1.0, Linux 6.12 x86-64. Lower is better; expect different figures on your machine.
+
+| Benchmark | What it does | CAP | C | Rust |
+|---|---|---|---|---|
+| fib | recursive `fib(35)` | 38 ms | 26 ms | 28 ms |
+| print | 2 million formatted lines to a file | 2725 ms | 2680 ms | 2735 ms |
+| array | 160 million reads of a constant array | 94 ms | 70 ms | 268 ms |
+| loop | 300 million additions with `%` | 472 ms | 361 ms | 401 ms |
+| struct | 3 million struct creations | 4 ms | 3 ms | 6 ms |
+| float | 10 million float additions | 36 ms | 13 ms | 13 ms |
+
+The array result applies to never-modified integer arrays in short constant loops; other code may run slower. Reproduce with `make && python3 bench/run.py` (needs `gcc` and `rustc`).
+
 ## 3. Installation
+
+Linux x86-64, one line:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Hideyukiakaza/CAP/main/install.sh | sh
+```
+
+Needs `git`, `make`, `nasm` and `ld`. Installs to `~/.cap` and links `capc` into `~/.local/bin`.
 
 Detailed guide in [docs/GUIDE.md](docs/GUIDE.md).
 
@@ -99,7 +125,7 @@ capc [-a] [--freestanding|-k] [--boot-thin] [--no-boot-stub] [-o <outfile>] [--d
 - `--no-boot-stub`: Emit bare ELF64 executable with `e_entry` pointing directly at `main()`.
 - `--dump-ast`: Print AST node hierarchy and exit.
 - `--dump-tokens`: Print lexer token stream debug output and exit.
-- `-v` or `--version`: Print `capc 0.1.3` and exit 0.
+- `-v` or `--version`: Print `capc 0.1.4` and exit 0.
 
 ### Reserved Exit Codes
 - `0`: Successful compilation or CLI flag execution.

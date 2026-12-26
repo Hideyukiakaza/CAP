@@ -204,7 +204,32 @@ fn main():
     return 0
 ```
 
-Callee parameters are not tracked: a function that receives a pointer by value is assumed to take ownership of it, and the checker does not verify what the callee does with it.
+### Cross-Function Ownership
+
+The compiler computes, for every function and each parameter, whether the callee **takes ownership** (frees it, hands it on to a function that does, stores, aliases or returns it) or only **borrows** it (reads through it, compares it, prints it, or never mentions it). Passing a pointer by value to a borrowing callee does not move it: the caller still owns it and must free it (`MemoryError: ... is allocated here but never freed` otherwise). Passing it to a taking callee moves it, as before.
+
+- A function that frees or moves a parameter is checked like an owner of it: a second free, or any use after the free, inside the callee is a `MemoryError`.
+- A function must treat a parameter consistently: freeing it on some return paths but not others is a `MemoryError` ("freed or handed over on some return paths but not on others").
+- `q = f()` is tracked like `q = alloc(...)` when `f` returns a pointer that came from `alloc()`: the result must be null-checked before use and must be freed (or moved) by the caller.
+- Branch merges are exact: a pointer freed or moved on only one path becomes "maybe freed", so a later use, free or move, or reaching the function end, is a `MemoryError`.
+- Returning a pointer that was already freed (or maybe freed) is a `MemoryError`.
+- More than 32 simultaneously tracked pointers in one function is a compile error instead of silently untracked.
+
+- Storing an owned pointer in a list or struct literal, or into a field (`arr = [p]`, `S{f: p}`, `s.f = p`) moves it into the container: using or freeing `p` afterwards is a `MemoryError`, and the container is now responsible for it.
+- `q = p + k` (or `p - k`) makes `q` a borrow of `p`'s block: freeing or moving `p` while `q` is still used later is a `MemoryError`, and `free(q)` is a `MemoryError`.
+- `p = 0` on a variable that also receives `alloc()` results makes `p` a known-null pointer: dereferencing it or passing it on is a `MemoryError`; `free(p)` on it is a harmless no-op.
+
+### `--fix-memory`
+
+By default a memory error stops compilation. With `capc --fix-memory file.cap` the compiler repairs the one class of memory error it can repair without guessing the programmer's intent, **leaks**, by inserting the missing `free(p)` and printing a `note: --fix-memory inserted free(p) ...` line for every insertion:
+
+- a pointer still owned at a `return` gets a `free(p)` right before that `return` (not when the returned expression uses the pointer);
+- a pointer allocated in a branch, loop body or function and never freed gets a `free(p)` at the end of the block that allocated it;
+- a pointer overwritten while still owned gets a `free(p)` before the assignment.
+
+Everything else stays an error even with the flag: use after free, double free, moved values, known-null use, lending a borrow to a function that takes ownership, freeing a derived pointer, pointers freed on only some paths ("maybe freed"), and inconsistent ownership across a function's return paths. After inserting frees the whole program is checked again with fixing off, so a patched program is only compiled if the safety checker now accepts it. The change exists only in the compiled program; your source file is not edited, so copy the `free()` calls from the notes into it.
+
+Still not followed: pointers stored in globals, and pointers reached through container elements after the store (`free(s.f)` is not tracked).
 
 The analysis is intraprocedural and conservative; it does not follow pointers through other functions, structs or aliases (aliasing or returning a pointer stops tracking it). It is a lint-level safety net, not a proof of memory safety. Freestanding mode has no `alloc`/`free`, so only the `asm:` check applies there.
 

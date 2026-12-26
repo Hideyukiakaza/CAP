@@ -1053,20 +1053,20 @@ _stub_x86_print_str:
     inc rcx
     jmp .ps_len_loop
 .ps_len_done:
-    mov rdx, rcx             ; len
-    mov rsi, r12
+    ; string + newline in one writev syscall
+    sub rsp, 48
+    mov [rsp], r12           ; iov[0].base
+    mov [rsp + 8], rcx       ; iov[0].len
+    mov byte [rsp + 32], 10
+    lea rax, [rsp + 32]
+    mov [rsp + 16], rax      ; iov[1].base
+    mov qword [rsp + 24], 1  ; iov[1].len
     mov rdi, 1               ; STDOUT
-    mov rax, 1               ; sys_write
-    syscall
-
-    sub rsp, 16
-    mov byte [rsp], 10
-    mov rdi, 1
     mov rsi, rsp
-    mov rdx, 1
-    mov rax, 1
+    mov rdx, 2
+    mov rax, 20              ; sys_writev
     syscall
-    add rsp, 16
+    add rsp, 48
 
     pop r12
     pop rbx

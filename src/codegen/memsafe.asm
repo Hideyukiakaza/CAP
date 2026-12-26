@@ -39,13 +39,14 @@ default rel
 %define MS_DEFERRED   5
 %define MS_NULL       6
 %define MS_MOVED      7
+%define MS_MAYBE      8          ; freed/moved on some paths only
 %define MS_BORROWS    16
 %define MS_BOR_SIZE   48
 
 extern str_ncmp, print_err, print_err_bytes, sys_exit
 extern print_node_line_suffix
 
-global memsafe_check_fn
+global memsafe_check_fn, memsafe_prepare_program
 
 section .data
 ms_nl:              db 10, 0
@@ -79,6 +80,18 @@ ms_h_size:          db "  hint: request at least 1 byte, or skip the allocation 
 ms_m_nullpage:      db "MemoryError: asm block accesses the null page (address below 0x1000)", 0
 ms_h_nullpage:      db "  hint: load a valid address into the base register first, e.g. 'mov rdi, 0x20000'", 10, 0
 
+ms_m_maybe:         db "' may already have been freed or moved on some path", 0
+ms_h_maybe:         db "  hint: free or hand over the pointer on every path (or on none) before using, freeing or moving it again", 10, 0
+ms_m_leakmaybe:     db "' is freed on some paths but leaks on others", 0
+ms_h_leakmaybe:     db "  hint: free it on every path, or write 'defer free(p)' right after the null check", 10, 0
+ms_m_full:          db "MemoryError: too many pointers are tracked in one function (limit 32)", 0
+ms_h_full:          db "  hint: split the function so fewer heap pointers are live at once; untracked pointers would escape the safety checks", 10, 0
+ms_m_inconsistent:  db "' is freed or handed over on some return paths but not on others", 0
+ms_h_inconsistent:  db "  hint: a function must either always take ownership of a pointer argument or never; free it on every path (or none)", 10, 0
+ms_m_freeborrow:    db "' is a borrow of, or points into, another pointer and cannot be freed itself", 0
+ms_h_freeborrow:    db "  hint: free the owning pointer, not a pointer derived from it", 10, 0
+ms_m_borrowconsume: db "' is lent as a borrow to a function that takes ownership of its argument (it frees or moves it)", 0
+ms_h_borrowconsume: db "  hint: pass the pointer itself (give it away) or change the function so it only reads through the argument", 10, 0
 ms_m_moved:         db "' was moved earlier and can no longer be used", 0
 ms_h_moved:         db "  hint: pass '&p' (or '&mut p') to lend the pointer instead of moving it", 10, 0
 ms_m_movedefer:     db "' cannot be moved: a deferred free() still owns it", 0
@@ -267,7 +280,13 @@ ms_track:
     mov [rax + 24], r14
     jmp .done
 .full:
-    xor eax, eax
+    mov rdi, ms_m_full
+    mov rsi, ms_empty
+    xor edx, edx
+    mov rcx, ms_empty
+    mov r8, r14
+    mov r9, ms_h_full
+    jmp ms_fail
 .done:
     pop r14
     pop r13
@@ -303,7 +322,13 @@ ms_deref_check:
     je .uaf
     cmp rax, MS_NULL
     je .nullhere
+    cmp rax, MS_MAYBE
+    je .maybe
     ret
+.maybe:
+    mov rdx, ms_m_maybe
+    mov rcx, ms_h_maybe
+    jmp ms_fail_entry
 .unchecked:
     mov rdx, ms_m_unchecked
     mov rcx, ms_h_unchecked
@@ -395,6 +420,12 @@ ms_scan:
     je .deref
     cmp rax, AST_FIELD_ACCESS
     je .deref
+    cmp rax, AST_LIST_LIT
+    je .container
+    cmp rax, AST_STRUCT_LIT
+    je .container
+    cmp rax, AST_FIELD_INIT
+    je .field_init
     cmp rax, AST_IDENT
     je .ident
     cmp rax, AST_LITERAL
@@ -412,6 +443,19 @@ ms_scan:
     mov rdi, [rbx + ASTNode.child2]
     call ms_scan
     jmp .ret
+.container:                        ; [p, ...] / S{f: p}: ownership moves into the container
+    mov r12, [rbx + ASTNode.child1]
+.c_lp:
+    test r12, r12
+    jz .ret
+    mov rdi, r12
+    call ms_store_value
+    mov r12, [r12 + ASTNode.next]
+    jmp .c_lp
+.field_init:
+    mov rdi, [rbx + ASTNode.child1]
+    call ms_store_value
+    jmp .ret
 .ident:
     mov rdi, rbx
     call ms_find_ident
@@ -423,6 +467,87 @@ ms_scan:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; ms_store_value: rdi = expression stored into a container or field. A tracked
+; pointer stored there is moved into it; anything else is scanned as usual.
+ms_store_value:
+    push rbx
+    push r12
+    mov rbx, rdi
+    test rbx, rbx
+    jz .out
+    cmp qword [rbx + ASTNode.type], AST_IDENT
+    jne .scan
+    mov rdi, rbx
+    call ms_find_ident
+    test rax, rax
+    jz .out
+    mov r12, rax
+    mov rdi, r12
+    mov rsi, rbx
+    call ms_deref_check
+    mov rdi, r12
+    mov rsi, rbx
+    call ms_check_movable
+    cmp qword [r12 + 16], MS_DEFERRED
+    je .defer
+    mov qword [r12 + 16], MS_MOVED
+    jmp .out
+.defer:
+    mov rdi, r12
+    mov rsi, rbx
+    mov rdx, ms_m_movedefer
+    mov rcx, ms_h_movedefer
+    jmp ms_fail_entry
+.scan:
+    mov rdi, rbx
+    call ms_scan
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; ms_arith_alias: rdi = expression -> rax = tracked entry used as an operand of + or -
+; (the result points into that block), or 0
+ms_arith_alias:
+    push rbx
+    push r12
+    mov rbx, rdi
+    xor eax, eax
+    test rbx, rbx
+    jz .out
+    cmp qword [rbx + ASTNode.type], AST_BIN_OP
+    jne .out
+    mov rcx, [rbx + ASTNode.val]
+    test rcx, rcx
+    jz .out
+    cmp qword [rbx + ASTNode.val_len], 1
+    jne .out
+    cmp byte [rcx], '+'
+    je .ok
+    cmp byte [rcx], '-'
+    jne .out
+.ok:
+    mov rdi, [rbx + ASTNode.child1]
+    call ms_alias_operand
+    test rax, rax
+    jnz .out
+    mov rdi, [rbx + ASTNode.child2]
+    call ms_alias_operand
+.out:
+    pop r12
+    pop rbx
+    ret
+
+ms_alias_operand:
+    test rdi, rdi
+    jz .no
+    cmp qword [rdi + ASTNode.type], AST_IDENT
+    jne ms_arith_alias
+    jmp ms_find_ident_raw
+.no:
+    xor eax, eax
     ret
 
 ; ms_mentions: rdi=expr -> rax = first live tracked entry mentioned, or 0
@@ -574,12 +699,58 @@ ms_sweep:
     add rdi, rax
     inc rbx
     mov rax, [rdi + 16]
+    mov rsi, [rdi + 24]
+    test rsi, rsi
+    jz .not_param
+    cmp qword [rsi + ASTNode.type], AST_PARAM
+    jne .not_param
+    ; a parameter entry: record whether this return path still owns it or gave it away
+    test r12, r12
+    jnz .loop                      ; end of a loop iteration, not a return path
+    cmp rax, MS_MAYBE
+    je .leakmaybe
+    cmp rax, MS_FREE
+    je .loop
+    lea rcx, [rbx - 1]
+    mov edx, 1
+    shl rdx, cl
+    cmp rax, MS_UNCHECKED
+    je .p_own
+    cmp rax, MS_CHECKED
+    je .p_own
+    or [ms_ret_gone], rdx
+    jmp .p_chk
+.p_own:
+    or [ms_ret_own], rdx
+.p_chk:
+    mov rcx, [ms_ret_own]
+    and rcx, [ms_ret_gone]
+    test rcx, rcx
+    jz .loop
+    mov rsi, [rdi + 24]
+    mov rdx, ms_m_inconsistent
+    mov rcx, ms_h_inconsistent
+    jmp ms_fail_entry
+.not_param:
+    cmp rax, MS_MAYBE
+    je .leakmaybe
     cmp rax, MS_UNCHECKED
     je .leak
     cmp rax, MS_CHECKED
     jne .loop
 .leak:
     mov rsi, [rdi + 24]
+    cmp qword [rsi + ASTNode.type], AST_PARAM
+    je .loop                       ; a parameter still owned by the caller is not a leak
+    cmp qword [memsafe_fix_mode], 0
+    je .leak_err
+    push rdi
+    call ms_try_fix
+    pop rdi
+    test eax, eax
+    jnz .loop                      ; fixed: free() inserted, entry now freed
+    mov rsi, [rdi + 24]
+.leak_err:
     mov rdx, ms_m_leak
     mov rcx, ms_h_leak
     test r12, r12
@@ -587,6 +758,11 @@ ms_sweep:
     mov rdx, ms_m_leakloop
     mov rcx, ms_h_leakloop
 .go:
+    jmp ms_fail_entry
+.leakmaybe:
+    mov rsi, [rdi + 24]
+    mov rdx, ms_m_leakmaybe
+    mov rcx, ms_h_leakmaybe
     jmp ms_fail_entry
 .done:
     pop r12
@@ -623,6 +799,10 @@ ms_try_free:
     je .dfree
     cmp rcx, MS_DEFERRED
     je .dfree
+    cmp rcx, MS_MAYBE
+    je .dmaybe
+    cmp rcx, MS_NULL
+    je .handled                  ; free(0) does nothing
     test r12, r12
     jnz .set_state
     push rax
@@ -636,6 +816,12 @@ ms_try_free:
     jz .handled
     mov qword [rax + 16], MS_DEFERRED
     jmp .handled
+.dmaybe:
+    mov rdi, rax
+    mov rsi, r13
+    mov rdx, ms_m_maybe
+    mov rcx, ms_h_maybe
+    jmp ms_fail_entry
 .dfree:
     mov rdi, rax
     mov rsi, r13
@@ -643,6 +829,24 @@ ms_try_free:
     mov rcx, ms_h_dfree
     jmp ms_fail_entry
 .scan:
+    cmp qword [r13 + ASTNode.type], AST_IDENT
+    jne .scan2
+    mov rsi, [r13 + ASTNode.val_len]
+    mov rdi, [r13 + ASTNode.val]
+    call ms_borrower_active
+    test rax, rax
+    jz .scan2
+    mov rdi, ms_m_freeborrow
+    mov rsi, [r13 + ASTNode.val]
+    mov rdx, [r13 + ASTNode.val_len]
+    mov rcx, ms_empty
+    mov r8, r13
+    mov r9, ms_h_freeborrow
+    ; ms_fail prints prefix, name bytes and message: use the 'MemoryError: ' form
+    mov rdi, ms_q1
+    mov rcx, ms_m_freeborrow
+    jmp ms_fail
+.scan2:
     mov rdi, r13
     call ms_scan
 .handled:
@@ -752,7 +956,7 @@ ms_stmt:
     jmp .no
 .fassign:
     mov rdi, [rbx + ASTNode.child1]
-    call ms_scan
+    call ms_store_value
     mov rdi, [rbx + ASTNode.child2]
     call ms_scan
     jmp .no
@@ -802,6 +1006,15 @@ ms_stmt:
     test rax, rax
     jz .ret_sweep
     mov r14, rax
+    cmp qword [r14 + 16], MS_FREED
+    je .ret_bad
+    cmp qword [r14 + 16], MS_MAYBE
+    jne .ret_ok
+.ret_bad:
+    mov rdi, r14
+    mov rsi, rbx
+    call ms_deref_check
+.ret_ok:
     mov rdi, r14
     mov rsi, rbx
     call ms_check_movable
@@ -811,9 +1024,11 @@ ms_stmt:
     mov rdi, [rbx + ASTNode.child1]
     call ms_scan
 .ret_sweep:
+    mov [ms_fix_ret], rbx
     xor edi, edi
     xor esi, esi
     call ms_sweep
+    mov qword [ms_fix_ret], 0
     mov eax, 1
     jmp .out
 .ret_borrow:
@@ -845,11 +1060,26 @@ ms_stmt:
     je .vd_alloc
     cmp qword [r12 + ASTNode.type], AST_IDENT
     je .vd_alias
+    cmp qword [r12 + ASTNode.type], AST_CALL
+    jne .vd_nocall
+    mov rdi, r12
+    call ms_sum_of_call
+    test rax, rax
+    jz .vd_nocall
+    cmp qword [rax + 24], 0
+    jne .vd_size_ok
+.vd_nocall:
     mov rdi, r12
     call ms_borrow_info
     test rax, rax
     jnz .vd_borrow
-    jmp .vd_plain
+    mov rdi, r12
+    call ms_arith_alias
+    test rax, rax
+    jz .vd_plain
+    mov rdx, rax                   ; q = p + k: q points into p's block, like a shared borrow
+    mov eax, 1
+    jmp .vd_borrow
 .vd_alloc:
     ; alloc(size): reject a literal size of 0
     mov rdi, [r12 + ASTNode.child1]
@@ -954,6 +1184,26 @@ ms_stmt:
     mov rsi, [rbx + ASTNode.val_len]
     mov rdx, rbx
     call ms_reassign
+    ; `p = 0` on a variable that also holds alloc() results: p is a known-null pointer here
+    test r12, r12
+    jz .no
+    mov rdi, r12
+    call ms_is_zero_lit
+    test rax, rax
+    jz .no
+    mov rdi, [ms_cur_body]
+    mov rsi, [rbx + ASTNode.val]
+    mov rdx, [rbx + ASTNode.val_len]
+    call ms_has_alloc_assign
+    test eax, eax
+    jz .no
+    mov rdi, [rbx + ASTNode.val]
+    mov rsi, [rbx + ASTNode.val_len]
+    mov rdx, rbx
+    call ms_track
+    test rax, rax
+    jz .no
+    mov qword [rax + 16], MS_NULL
 .no:
     xor eax, eax
 .out:
@@ -963,6 +1213,179 @@ ms_stmt:
     pop r12
     pop rbx
     pop rbp
+    ret
+
+; ms_join_state: edi = state on one path, esi = state on the other -> eax merged
+ms_join_state:
+    mov eax, edi
+    cmp edi, esi
+    je .ret
+    cmp edi, MS_MAYBE
+    je .ret
+    mov eax, MS_MAYBE
+    cmp esi, MS_MAYBE
+    je .ret
+    ; a null path owns nothing: the join is whatever the other path left
+    cmp edi, MS_NULL
+    jne .n1
+    mov ecx, esi
+    jmp .null_join
+.n1:
+    cmp esi, MS_NULL
+    jne .n2
+    mov ecx, edi
+    jmp .null_join
+.n2:
+    mov ecx, edi
+    call .cls
+    mov r8d, eax
+    mov ecx, esi
+    call .cls
+    mov r9d, eax
+    cmp r8d, 1
+    jne .a_not_owned
+    cmp r9d, 1
+    je .both_owned
+    cmp r9d, 2
+    je .maybe
+    mov eax, edi                ; owned vs gone-ok: still must be freed
+    ret
+.a_not_owned:
+    cmp r8d, 2
+    jne .a_ok
+    cmp r9d, 1
+    je .maybe
+    mov eax, edi                ; bad vs bad / bad vs ok: keep the stricter one
+    cmp edi, MS_FREED
+    je .ret
+    cmp r9d, 2
+    jne .ret
+    cmp esi, MS_FREED
+    jne .ret
+    mov eax, esi
+    ret
+.a_ok:
+    cmp r9d, 1
+    jne .ok_other
+    mov eax, esi
+    ret
+.ok_other:
+    cmp r9d, 2
+    jne .ok_ok
+    mov eax, esi
+    ret
+.ok_ok:
+    mov eax, MS_ESCAPED
+    cmp edi, MS_ESCAPED
+    je .ret
+    cmp esi, MS_ESCAPED
+    je .ret
+    mov eax, MS_DEFERRED
+    cmp edi, MS_DEFERRED
+    je .ret
+    cmp esi, MS_DEFERRED
+    je .ret
+    xor eax, eax
+    ret
+.both_owned:
+    mov eax, MS_UNCHECKED
+    cmp edi, MS_UNCHECKED
+    je .ret
+    cmp esi, MS_UNCHECKED
+    je .ret
+    cmp edi, MS_NULL
+    je .ret
+    cmp esi, MS_NULL
+    je .ret
+    mov eax, MS_CHECKED
+.ret:
+    ret
+.maybe:
+    mov eax, MS_MAYBE
+    ret
+.null_join:                     ; ecx = the other path's state
+    mov eax, ecx
+    cmp ecx, MS_CHECKED
+    je .nj_maybe_null
+    cmp ecx, MS_FREE
+    jne .ret
+    mov eax, MS_NULL
+    ret
+.nj_maybe_null:
+    mov eax, MS_UNCHECKED       ; possibly null and otherwise still owned
+    ret
+.cls:                           ; ecx = state -> eax class (1 owned, 2 gone-bad, 3 gone-ok)
+    mov eax, 1
+    cmp ecx, MS_UNCHECKED
+    je .cls_ret
+    cmp ecx, MS_CHECKED
+    je .cls_ret
+    cmp ecx, MS_NULL
+    je .cls_ret
+    mov eax, 2
+    cmp ecx, MS_FREED
+    je .cls_ret
+    cmp ecx, MS_MOVED
+    je .cls_ret
+    mov eax, 3
+.cls_ret:
+    ret
+
+; ms_join: rdi = snapshot of the other path's end state; the live table (this
+; path's end state) becomes the join of both. Entries seen on one path only are kept.
+ms_join:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13, [r12]
+    xor ebx, ebx
+.lp:
+    cmp rbx, r13
+    jae .done
+    mov rax, rbx
+    shl rax, 5
+    lea r14, [r12 + 8 + rax]
+    cmp qword [r14 + 16], MS_FREE
+    je .nx
+    mov rdi, [r14]
+    mov rsi, [r14 + 8]
+    call ms_find
+    test rax, rax
+    jz .append
+    mov edi, [rax + 16]
+    mov esi, [r14 + 16]
+    push rax
+    call ms_join_state
+    mov ecx, eax
+    pop rax
+    mov [rax + 16], rcx
+    jmp .nx
+.append:
+    mov rcx, [ms_count]
+    cmp rcx, MS_ENTRIES
+    jae .nx
+    inc qword [ms_count]
+    shl rcx, 5
+    lea rax, [ms_tab]
+    add rax, rcx
+    mov rcx, [r14]
+    mov [rax], rcx
+    mov rcx, [r14 + 8]
+    mov [rax + 8], rcx
+    mov rcx, [r14 + 16]
+    mov [rax + 16], rcx
+    mov rcx, [r14 + 24]
+    mov [rax + 24], rcx
+.nx:
+    inc rbx
+    jmp .lp
+.done:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; ms_if: rdi = IF/ELIF node -> rax=1 if both branches end the path
@@ -1019,6 +1442,13 @@ ms_if:
 .merge:
     test r14, r14
     jnz .then_term
+    test r15, r15
+    jnz .restore_then
+    ; both paths fall through (or there is no else): join their end states
+    lea rdi, [rsp + MS_SNAP_SIZE]
+    call ms_join
+    jmp .ret_flag
+.restore_then:
     ; then falls through: continue from its end state; a null branch that
     ; falls through leaves the pointer possibly null
     lea rdi, [rsp + MS_SNAP_SIZE]
@@ -1617,6 +2047,19 @@ ms_reassign:
     pop rbx
     ret
 .over:
+    cmp qword [memsafe_fix_mode], 0
+    je .over_err
+    push rax
+    mov rdi, rax
+    mov rsi, rbx
+    call ms_try_fix_over
+    mov ecx, eax
+    pop rax
+    test ecx, ecx
+    jz .over_err
+    mov qword [rax + 16], MS_FREE
+    jmp .ok
+.over_err:
     mov rdi, rax
     mov rsi, rbx
     mov rdx, ms_m_overwrite
@@ -1814,6 +2257,26 @@ ms_call_args:
     mov rsi, r13
     mov edx, r14d
     call ms_borrow_validate
+    ; a borrow cannot be handed to a function that takes ownership (frees/moves it)
+    mov rdi, rbx
+    call ms_sum_of_call
+    test rax, rax
+    jz .bor_ok
+    mov r8, rax
+    mov rdi, rbx
+    mov rsi, r13
+    call ms_arg_pos
+    mov ecx, eax
+    mov rax, [r8 + 16]
+    shr rax, cl
+    test eax, 1
+    jz .bor_ok
+    mov rdi, r15
+    mov rsi, r13
+    mov rdx, ms_m_borrowconsume
+    mov rcx, ms_h_borrowconsume
+    jmp ms_fail_entry
+.bor_ok:
     cmp r14, 2
     jne .next
     mov rax, [rbx + ASTNode.child1]
@@ -1848,6 +2311,21 @@ ms_call_args:
     mov rdi, r15
     mov rsi, r13
     call ms_deref_check
+    ; a callee that only borrows this parameter does not take ownership
+    mov rdi, rbx
+    call ms_sum_of_call
+    test rax, rax
+    jz .bv_move
+    mov r14, rax
+    mov rdi, rbx
+    mov rsi, r13
+    call ms_arg_pos
+    mov ecx, eax
+    mov rax, [r14 + 16]
+    shr rax, cl
+    test eax, 1
+    jz .next
+.bv_move:
     mov rdi, r15
     mov rsi, r13
     call ms_check_movable
@@ -2163,6 +2641,8 @@ ms_loop:
     je .bad
     cmp r8, MS_MOVED
     je .bad
+    cmp r8, MS_MAYBE
+    je .bad
 .nx:
     inc rcx
     jmp .chk
@@ -2184,6 +2664,1030 @@ ms_loop:
     ret
 
 ; ---------------------------------------------------------------------------
+; ===========================================================================
+; Cross-function ownership summaries
+; For every function and each parameter: does the callee take ownership of the
+; pointer (frees it, hands it on, stores or returns it) or only borrow it (reads
+; through it, compares it, prints it, or never mentions it)? And does a function
+; return an owned alloc()? Callers use this so passing a pointer to a function
+; that only borrows it no longer counts as a move (the caller must still free it),
+; and so `q = make()` is tracked like `q = alloc(...)`.
+; ===========================================================================
+%define MS_SUMS       128
+%define MS_SUM_SIZE   32               ; name ptr, len, consume mask, returns-owned
+
+section .data
+ms_s_len:    db "len"
+ms_s_int:    db "int"
+ms_s_float:  db "float"
+ms_s_str:    db "str"
+ms_s_fstr:   db "fstring"
+ms_s_abs:    db "abs"
+
+section .bss
+alignb 8
+ms_sums:     resb MS_SUMS * MS_SUM_SIZE
+ms_nsums:    resq 1
+ms_ps_name:  resq 1
+ms_ps_len:   resq 1
+ms_ret_own:  resq 1
+ms_cur_body: resq 1
+ms_ret_gone: resq 1
+
+section .text
+
+; rdi=ptr a, rsi=len, rdx=ptr b -> rax 1 if equal for len bytes
+ms_str_eq:
+    xor eax, eax
+    xor ecx, ecx
+.lp:
+    cmp rcx, rsi
+    jae .yes
+    mov r8b, [rdi + rcx]
+    cmp r8b, [rdx + rcx]
+    jne .no
+    inc rcx
+    jmp .lp
+.yes:
+    mov eax, 1
+.no:
+    ret
+
+; rdi = CALL node -> rax summary entry of the callee or 0
+ms_sum_of_call:
+    mov rsi, [rdi + ASTNode.val_len]
+    mov rdx, [rdi + ASTNode.val]
+    jmp ms_sum_lookup
+
+; rdx = name ptr, rsi = len -> rax entry or 0
+ms_sum_lookup:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdx
+    mov r13, rsi
+    xor ebx, ebx
+.lp:
+    cmp rbx, [ms_nsums]
+    jae .none
+    mov rax, rbx
+    shl rax, 5
+    lea rcx, [ms_sums]
+    add rax, rcx
+    cmp [rax + 8], r13
+    jne .nx
+    push rax
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, [rax]
+    call ms_str_eq
+    mov rcx, rax
+    pop rax
+    test rcx, rcx
+    jnz .done
+.nx:
+    inc rbx
+    jmp .lp
+.none:
+    xor eax, eax
+.done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; rdi = CALL node, rsi = argument node -> eax position of the argument
+ms_arg_pos:
+    mov rax, [rdi + ASTNode.child1]
+    xor ecx, ecx
+.lp:
+    test rax, rax
+    jz .r
+    cmp rax, rsi
+    je .r
+    inc ecx
+    mov rax, [rax + ASTNode.next]
+    jmp .lp
+.r:
+    mov eax, ecx
+    ret
+
+; rdi = CALL node -> eax 1 if it is a call to a value builtin that cannot take ownership
+ms_is_valuefn:
+    push rbx
+    mov rbx, rdi
+    mov rsi, ms_s_len
+    mov edx, 3
+    call ms_is_name
+    test rax, rax
+    jnz .yes
+    mov rdi, rbx
+    mov rsi, ms_s_int
+    mov edx, 3
+    call ms_is_name
+    test rax, rax
+    jnz .yes
+    mov rdi, rbx
+    mov rsi, ms_s_float
+    mov edx, 5
+    call ms_is_name
+    test rax, rax
+    jnz .yes
+    mov rdi, rbx
+    mov rsi, ms_s_str
+    mov edx, 3
+    call ms_is_name
+    test rax, rax
+    jnz .yes
+    mov rdi, rbx
+    mov rsi, ms_s_fstr
+    mov edx, 7
+    call ms_is_name
+    test rax, rax
+    jnz .yes
+    mov rdi, rbx
+    mov rsi, ms_s_abs
+    mov edx, 3
+    call ms_is_name
+    test rax, rax
+    jnz .yes
+    mov rdi, rbx
+    call ms_is_benign
+    pop rbx
+    ret
+.yes:
+    mov eax, 1
+    pop rbx
+    ret
+
+; rdi = node. Mentions of the parameter named [ms_ps_name]:
+;   bit0 consumed (freed / handed to a consuming callee), bit1 escaped (aliased,
+;   returned, stored, used in arithmetic), bit2 only borrowed (deref, compare, print)
+ms_ps:
+    test rdi, rdi
+    jnz .go
+    xor eax, eax
+    ret
+.go:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+    mov rax, [rbx + ASTNode.type]
+    cmp rax, AST_IDENT
+    je .ident
+    cmp rax, AST_INDEX
+    je .deref
+    cmp rax, AST_FIELD_ACCESS
+    je .deref
+    cmp rax, AST_CALL
+    je .call
+    cmp rax, AST_BIN_OP
+    je .binop
+    cmp rax, AST_UN_OP
+    je .unop
+    jmp .generic
+.ident:
+    mov rdi, rbx
+    call ms_ps_is_param
+    shl eax, 1                  ; bare mention of the parameter = escape (bit1)
+    jmp .out
+.deref:
+    xor r12d, r12d
+    mov rdi, [rbx + ASTNode.child1]
+    call ms_ps_is_param_ident
+    test eax, eax
+    jz .d_other
+    mov r12d, 4
+    jmp .d_rest
+.d_other:
+    mov rdi, [rbx + ASTNode.child1]
+    call ms_ps_list
+    or r12d, eax
+.d_rest:
+    mov rdi, [rbx + ASTNode.child2]
+    call ms_ps_list
+    or eax, r12d
+    jmp .out
+.unop:
+    mov rdi, [rbx + ASTNode.child1]
+    call ms_ps_is_param_ident
+    test eax, eax
+    jz .generic
+    mov eax, 4                  ; &p, &mut p, -p: reading the value only
+    jmp .out
+.binop:                         ; arithmetic and comparisons only read their operands
+.cmp:
+    xor r12d, r12d
+    mov rdi, [rbx + ASTNode.child1]
+    call ms_ps_is_param_ident
+    test eax, eax
+    jz .c1
+    or r12d, 4
+    jmp .c2
+.c1:
+    mov rdi, [rbx + ASTNode.child1]
+    call ms_ps_list
+    or r12d, eax
+.c2:
+    mov rdi, [rbx + ASTNode.child2]
+    call ms_ps_is_param_ident
+    test eax, eax
+    jz .c2b
+    or r12d, 4
+    jmp .cd
+.c2b:
+    mov rdi, [rbx + ASTNode.child2]
+    call ms_ps_list
+    or r12d, eax
+.cd:
+    mov eax, r12d
+    jmp .out
+.call:
+    xor r12d, r12d
+    mov r13, [rbx + ASTNode.child1]
+.a_lp:
+    test r13, r13
+    jz .a_done
+    mov rdi, r13
+    call ms_ps_is_param_ident
+    test eax, eax
+    jz .a_other
+    ; the parameter is passed directly: consumed or borrowed depending on callee
+    mov rdi, rbx
+    mov rsi, ms_s_free
+    mov edx, 4
+    call ms_is_name
+    test rax, rax
+    jnz .a_consume
+    mov rdi, rbx
+    call ms_is_valuefn
+    test eax, eax
+    jnz .a_borrow
+    mov rdi, rbx
+    call ms_sum_of_call
+    test rax, rax
+    jz .a_consume               ; unknown callee: assume it takes ownership
+    mov r14, rax
+    mov rdi, rbx
+    mov rsi, r13
+    call ms_arg_pos
+    mov ecx, eax
+    mov rax, [r14 + 16]
+    shr rax, cl
+    test eax, 1
+    jnz .a_consume
+.a_borrow:
+    or r12d, 4
+    jmp .a_next
+.a_consume:
+    or r12d, 1
+    jmp .a_next
+.a_other:
+    mov rdi, r13
+    call ms_ps
+    or r12d, eax
+.a_next:
+    mov r13, [r13 + ASTNode.next]
+    jmp .a_lp
+.a_done:
+    mov eax, r12d
+    jmp .out
+.generic:
+    xor r12d, r12d
+    mov rdi, [rbx + ASTNode.child1]
+    call ms_ps_list
+    or r12d, eax
+    mov rdi, [rbx + ASTNode.child2]
+    call ms_ps_list
+    or r12d, eax
+    mov rdi, [rbx + ASTNode.child3]
+    call ms_ps_list
+    or eax, r12d
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; rdi = first node of a chain -> OR of ms_ps over the chain
+ms_ps_list:
+    push rbx
+    push r12
+    mov rbx, rdi
+    xor r12d, r12d
+.lp:
+    test rbx, rbx
+    jz .done
+    mov rdi, rbx
+    call ms_ps
+    or r12d, eax
+    mov rbx, [rbx + ASTNode.next]
+    jmp .lp
+.done:
+    mov eax, r12d
+    pop r12
+    pop rbx
+    ret
+
+; rdi = node -> eax 1 if it is an identifier named like the parameter being scanned
+ms_ps_is_param_ident:
+    test rdi, rdi
+    jz ms_ps_is_param.no
+    cmp qword [rdi + ASTNode.type], AST_IDENT
+    jne ms_ps_is_param.no
+ms_ps_is_param:
+    mov rax, [rdi + ASTNode.val_len]
+    cmp rax, [ms_ps_len]
+    jne .no
+    mov rsi, rax
+    mov rdx, [ms_ps_name]
+    mov rdi, [rdi + ASTNode.val]
+    jmp ms_str_eq
+.no:
+    xor eax, eax
+    ret
+
+; rdi = FN_DECL, rsi = summary entry: recompute the consume mask; returns eax 1 if changed
+ms_sum_update:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+    mov r12, rsi
+    xor r13d, r13d              ; param index
+    xor r14d, r14d              ; new mask
+    mov rax, [rbx + ASTNode.child1]
+.pl:
+    test rax, rax
+    jz .pd
+    cmp r13d, 8
+    jae .pd
+    push rax
+    mov rcx, [rax + ASTNode.val]
+    mov [ms_ps_name], rcx
+    mov rcx, [rax + ASTNode.val_len]
+    mov [ms_ps_len], rcx
+    mov rdi, [rbx + ASTNode.child2]
+    call ms_ps_list
+    pop r8
+    test eax, 3
+    jz .borrow
+    mov eax, 1
+    mov ecx, r13d
+    shl eax, cl
+    or r14d, eax
+.borrow:
+    inc r13d
+    mov rax, [r8 + ASTNode.next]
+    jmp .pl
+.pd:
+    ; params beyond those present stay "consumed" bits clear; keep unused bits set
+    or r14, [r12 + 16]           ; monotone: never forget consumption evidence
+    mov rax, [r12 + 16]
+    xor ecx, ecx
+    cmp rax, r14
+    je .same
+    mov ecx, 1
+    mov [r12 + 16], r14
+.same:
+    mov eax, ecx
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; rdi = FN_DECL body statements, rsi = name ptr, rdx = len -> eax 1 if some
+; `name = alloc(...)` / `name = <call to a returns-owned fn>` exists
+ms_has_alloc_assign:
+    test rdi, rdi
+    jnz .go
+    xor eax, eax
+    ret
+.go:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    cmp qword [rbx + ASTNode.type], AST_VAR_DECL
+    jne .rec
+    cmp [rbx + ASTNode.val_len], r13
+    jne .rec
+    mov rdi, [rbx + ASTNode.val]
+    mov rsi, r13
+    mov rdx, r12
+    call ms_str_eq
+    test rax, rax
+    jz .rec
+    mov rax, [rbx + ASTNode.child1]
+    test rax, rax
+    jz .rec
+    cmp qword [rax + ASTNode.type], AST_ALLOC
+    je .yes
+    cmp qword [rax + ASTNode.type], AST_CALL
+    jne .rec
+    mov rdi, rax
+    call ms_sum_of_call
+    test rax, rax
+    jz .rec
+    cmp qword [rax + 24], 0
+    jne .yes
+.rec:
+    mov rdi, [rbx + ASTNode.child1]
+    mov rsi, r12
+    mov rdx, r13
+    call ms_haa_list
+    test eax, eax
+    jnz .out
+    mov rdi, [rbx + ASTNode.child2]
+    mov rsi, r12
+    mov rdx, r13
+    call ms_haa_list
+    test eax, eax
+    jnz .out
+    mov rdi, [rbx + ASTNode.child3]
+    mov rsi, r12
+    mov rdx, r13
+    call ms_haa_list
+    jmp .out
+.yes:
+    mov eax, 1
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+ms_haa_list:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+.lp:
+    test rbx, rbx
+    jz .no
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    call ms_has_alloc_assign
+    test eax, eax
+    jnz .out
+    mov rbx, [rbx + ASTNode.next]
+    jmp .lp
+.no:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; rdi = node (walks the whole body), rsi = FN_DECL body root -> eax 1 if some
+; `return name` returns a pointer that came from alloc()
+ms_ret_walk:
+    test rdi, rdi
+    jnz .go
+    xor eax, eax
+    ret
+.go:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rsi
+    cmp qword [rbx + ASTNode.type], AST_RETURN
+    jne .rec
+    mov rax, [rbx + ASTNode.child1]
+    test rax, rax
+    jz .rec
+    cmp qword [rax + ASTNode.type], AST_IDENT
+    jne .rec
+    mov rdi, r12
+    mov rsi, [rax + ASTNode.val]
+    mov rdx, [rax + ASTNode.val_len]
+    call ms_has_alloc_assign
+    test eax, eax
+    jnz .out
+.rec:
+    mov rdi, [rbx + ASTNode.child1]
+    mov rsi, r12
+    call ms_rw_list
+    test eax, eax
+    jnz .out
+    mov rdi, [rbx + ASTNode.child2]
+    mov rsi, r12
+    call ms_rw_list
+    test eax, eax
+    jnz .out
+    mov rdi, [rbx + ASTNode.child3]
+    mov rsi, r12
+    call ms_rw_list
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+ms_rw_list:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+.lp:
+    test rbx, rbx
+    jz .no
+    mov rdi, rbx
+    mov rsi, r12
+    call ms_ret_walk
+    test eax, eax
+    jnz .out
+    mov rbx, [rbx + ASTNode.next]
+    jmp .lp
+.no:
+    xor eax, eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; rdi = program root. Computes the summaries (a few rounds reach the fixpoint).
+memsafe_prepare_program:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r14, rdi
+    mov qword [ms_nsums], 0
+    mov rbx, [r14 + ASTNode.child1]
+.reg:
+    test rbx, rbx
+    jz .regd
+    cmp qword [rbx + ASTNode.type], AST_FN_DECL
+    jne .reg_nx
+    mov rcx, [ms_nsums]
+    cmp rcx, MS_SUMS
+    jae .regd
+    inc qword [ms_nsums]
+    shl rcx, 5
+    lea rax, [ms_sums]
+    add rax, rcx
+    mov rcx, [rbx + ASTNode.val]
+    mov [rax], rcx
+    mov rcx, [rbx + ASTNode.val_len]
+    mov [rax + 8], rcx
+    mov qword [rax + 16], 0      ; start: every parameter is borrowed; evidence only adds consumption
+    mov qword [rax + 24], 0
+.reg_nx:
+    mov rbx, [rbx + ASTNode.next]
+    jmp .reg
+.regd:
+    mov r13d, 6
+.round:
+    xor r12d, r12d               ; changed?
+    mov rbx, [r14 + ASTNode.child1]
+.fl:
+    test rbx, rbx
+    jz .rd
+    cmp qword [rbx + ASTNode.type], AST_FN_DECL
+    jne .fl_nx
+    mov rdx, [rbx + ASTNode.val]
+    mov rsi, [rbx + ASTNode.val_len]
+    call ms_sum_lookup
+    test rax, rax
+    jz .fl_nx
+    push rax
+    mov rdi, rbx
+    mov rsi, rax
+    call ms_sum_update
+    or r12d, eax
+    pop rcx
+    ; returns-owned?
+    push rcx
+    mov rdi, [rbx + ASTNode.child2]
+    mov rsi, [rbx + ASTNode.child2]
+    call ms_ret_walk
+    pop rcx
+    cmp [rcx + 24], rax
+    je .fl_nx
+    mov [rcx + 24], rax
+    mov r12d, 1
+.fl_nx:
+    mov rbx, [rbx + ASTNode.next]
+    jmp .fl
+.rd:
+    test r12d, r12d
+    jz .done
+    dec r13d
+    jnz .round
+.done:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+
+; ===========================================================================
+; --fix-memory: insert the missing free() calls instead of rejecting
+; Only leaks are fixable (a pointer still owned when a path ends): the compiler adds
+; `free(p)` before the `return`, at the end of the block that allocated it, or before
+; the assignment that would overwrite it. Use-after-free, double free, moves, nulls and
+; inconsistent ownership are never rewritten: they stay errors. After fixing, the
+; whole program is checked again with fixing off.
+; ===========================================================================
+section .data
+ms_n_pre:   db "note: --fix-memory inserted free(", 0
+ms_n_ret:   db ") before this return: the pointer was still owned on this path", 0
+ms_n_end:   db ") at the end of the block that allocated it: it was never freed", 0
+ms_n_over:  db ") before the pointer is overwritten", 0
+
+section .bss
+global memsafe_fix_mode, ms_nfix
+memsafe_fix_mode: resq 1
+ms_nfix:          resq 1
+ms_fix_ret:       resq 1
+ms_mn_name:       resq 1
+ms_mn_len:        resq 1
+
+section .text
+extern create_ast_node
+
+; rdi=name ptr, rsi=len, rdx=msg2, rcx=node
+ms_note:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov rbx, rcx
+    mov rsi, ms_n_pre
+    call print_err
+    mov rsi, r12
+    mov rdx, r13
+    call print_err_bytes
+    mov rsi, r14
+    call print_err
+    mov rdi, rbx
+    call print_node_line_suffix
+    mov rsi, ms_nl
+    call print_err
+    inc qword [ms_nfix]
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; rdi=expr, rsi=name ptr, rdx=len -> eax 1 if the expression mentions the identifier
+ms_expr_mentions:
+    mov [ms_mn_name], rsi
+    mov [ms_mn_len], rdx
+    jmp ms_mn_node
+
+ms_mn_node:
+    test rdi, rdi
+    jnz .go
+    xor eax, eax
+    ret
+.go:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov rax, [rbx + ASTNode.type]
+    cmp rax, AST_IDENT
+    je .ident
+    cmp rax, AST_BIN_OP
+    je .rec
+    cmp rax, AST_UN_OP
+    je .rec
+    cmp rax, AST_CALL
+    je .rec
+    cmp rax, AST_INDEX
+    je .rec
+    cmp rax, AST_FIELD_ACCESS
+    je .rec
+    cmp rax, AST_TERNARY
+    je .rec
+    cmp rax, AST_LIST_LIT
+    je .rec
+    cmp rax, AST_STRUCT_LIT
+    je .rec
+    cmp rax, AST_FIELD_INIT
+    je .rec
+    cmp rax, AST_ALLOC
+    je .rec
+    xor eax, eax
+    jmp .out
+.ident:
+    xor eax, eax
+    mov rcx, [ms_mn_len]
+    cmp [rbx + ASTNode.val_len], rcx
+    jne .out
+    mov rdi, [rbx + ASTNode.val]
+    mov rsi, [ms_mn_name]
+    mov rdx, rcx
+    call str_ncmp
+    test rax, rax
+    setz al
+    movzx eax, al
+    jmp .out
+.rec:
+    xor r12d, r12d
+    mov rdi, [rbx + ASTNode.child1]
+    call ms_mn_chain
+    or r12d, eax
+    mov rdi, [rbx + ASTNode.child2]
+    call ms_mn_chain
+    or r12d, eax
+    mov rdi, [rbx + ASTNode.child3]
+    call ms_mn_chain
+    or eax, r12d
+.out:
+    pop r12
+    pop rbx
+    ret
+
+ms_mn_chain:
+    push rbx
+    push r12
+    mov rbx, rdi
+    xor r12d, r12d
+.lp:
+    test rbx, rbx
+    jz .d
+    mov rdi, rbx
+    call ms_mn_node
+    or r12d, eax
+    mov rbx, [rbx + ASTNode.next]
+    jmp .lp
+.d:
+    mov eax, r12d
+    pop r12
+    pop rbx
+    ret
+
+; rdi=name ptr, rsi=len, rdx=line -> rax = new EXPR_STMT node `free(name)`
+ms_make_free_stmt:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov rdi, AST_IDENT
+    call create_ast_node
+    mov [rax + ASTNode.val], r12
+    mov [rax + ASTNode.val_len], r13
+    mov [rax + ASTNode.line], r14
+    mov rbx, rax                ; the identifier
+    mov rdi, AST_CALL
+    call create_ast_node
+    mov qword [rax + ASTNode.val], ms_s_free
+    mov qword [rax + ASTNode.val_len], 4
+    mov [rax + ASTNode.line], r14
+    mov [rax + ASTNode.child1], rbx
+    mov rbx, rax                ; the call
+    mov rdi, AST_EXPR_STMT
+    call create_ast_node
+    mov [rax + ASTNode.child1], rbx
+    mov [rax + ASTNode.line], r14
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; rdi = statement node, rsi = new statement: the new one now runs immediately before `stmt`.
+; (The node keeps its identity and position: its old content moves to a fresh node after it.)
+ms_insert_before:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    mov rdi, [rbx + ASTNode.type]
+    call create_ast_node
+    push rax
+    mov rdi, rax
+    mov rsi, rbx
+    mov ecx, ASTNode_size / 8
+    rep movsq                   ; tmp = copy of stmt (next pointer included)
+    pop rax
+    mov rcx, [r12 + ASTNode.type]
+    mov [rbx + ASTNode.type], rcx
+    mov rcx, [r12 + ASTNode.child1]
+    mov [rbx + ASTNode.child1], rcx
+    mov qword [rbx + ASTNode.child2], 0
+    mov qword [rbx + ASTNode.child3], 0
+    mov qword [rbx + ASTNode.val], 0
+    mov qword [rbx + ASTNode.val_len], 0
+    mov qword [rbx + ASTNode.extra], 0
+    mov qword [rbx + ASTNode.ty], 0
+    mov [rbx + ASTNode.next], rax
+    pop r12
+    pop rbx
+    ret
+
+; rdi = first node of a statement chain, rsi = target statement -> rax = head of the chain
+; that contains target (searching nested blocks), or 0
+ms_find_chain:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    mov rbx, rdi
+.lp:
+    test rbx, rbx
+    jz .none
+    cmp rbx, r13
+    je .found
+    mov rax, [rbx + ASTNode.type]
+    cmp rax, AST_BLOCK
+    je .c1
+    cmp rax, AST_ELSE
+    je .c1
+    cmp rax, AST_LOOP
+    je .c1
+    cmp rax, AST_IF
+    je .ifc
+    cmp rax, AST_ELIF
+    je .ifc
+    cmp rax, AST_FOR
+    je .c2
+    cmp rax, AST_WHILE
+    je .c2
+    cmp rax, AST_FN_DECL
+    je .c2
+    jmp .nx
+.c1:
+    mov rdi, [rbx + ASTNode.child1]
+    jmp .sub
+.c2:
+    mov rdi, [rbx + ASTNode.child2]
+    jmp .sub
+.ifc:
+    mov rdi, [rbx + ASTNode.child2]
+    mov rsi, r13
+    call ms_find_chain
+    test rax, rax
+    jnz .out
+    mov rdi, [rbx + ASTNode.child3]
+.sub:
+    mov rsi, r13
+    call ms_find_chain
+    test rax, rax
+    jnz .out
+.nx:
+    mov rbx, [rbx + ASTNode.next]
+    jmp .lp
+.found:
+    mov rax, r12
+    jmp .out
+.none:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; rdi = leaking entry -> eax 1 if a free() was inserted and the entry is now freed
+ms_try_fix:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+    cmp qword [memsafe_fix_mode], 0
+    je .no
+    mov rax, [rbx + 16]
+    cmp rax, MS_UNCHECKED
+    je .ok_state
+    cmp rax, MS_CHECKED
+    jne .no                     ; maybe-freed and friends are bugs to report, not to patch
+.ok_state:
+    mov r12, [rbx + 24]         ; the allocation statement
+    test r12, r12
+    jz .no
+    cmp qword [r12 + ASTNode.type], AST_PARAM
+    je .no
+    mov r13, [ms_fix_ret]
+    test r13, r13
+    jz .block_end
+    ; --- a return statement: free just before it, unless the returned value uses the pointer
+    mov rdi, [r13 + ASTNode.child1]
+    mov rsi, [rbx]
+    mov rdx, [rbx + 8]
+    call ms_expr_mentions
+    test eax, eax
+    jnz .no
+    mov rdi, [rbx]
+    mov rsi, [rbx + 8]
+    mov rdx, [r13 + ASTNode.line]
+    call ms_make_free_stmt
+    mov rdi, r13
+    mov rsi, rax
+    call ms_insert_before
+    mov rdi, [rbx]
+    mov rsi, [rbx + 8]
+    mov rdx, ms_n_ret
+    mov rcx, r13
+    call ms_note
+    jmp .fixed
+.block_end:
+    ; --- end of the block that allocated it (a branch, a loop body or the function)
+    mov rdi, [ms_cur_body]
+    mov rsi, r12
+    call ms_find_chain
+    test rax, rax
+    jz .no
+    mov r14, rax
+.last:
+    mov rcx, [r14 + ASTNode.next]
+    test rcx, rcx
+    jz .at_end
+    mov r14, rcx
+    jmp .last
+.at_end:
+    mov rax, [r14 + ASTNode.type]
+    cmp rax, AST_RETURN
+    je .no                      ; the block already ends the path: the leak is elsewhere
+    cmp rax, AST_BREAK
+    je .no
+    mov rdi, [rbx]
+    mov rsi, [rbx + 8]
+    mov rdx, [r12 + ASTNode.line]
+    call ms_make_free_stmt
+    mov [r14 + ASTNode.next], rax
+    mov rdi, [rbx]
+    mov rsi, [rbx + 8]
+    mov rdx, ms_n_end
+    mov rcx, r12
+    call ms_note
+.fixed:
+    mov qword [rbx + 16], MS_FREED
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; rdi = entry about to be overwritten, rsi = the assigning VAR_DECL -> eax 1 if fixed
+ms_try_fix_over:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    cmp qword [memsafe_fix_mode], 0
+    je .no
+    cmp qword [r12 + ASTNode.type], AST_VAR_DECL
+    jne .no
+    mov rdi, [r12 + ASTNode.child1]
+    mov rsi, [rbx]
+    mov rdx, [rbx + 8]
+    call ms_expr_mentions
+    test eax, eax
+    jnz .no
+    mov rdi, [rbx]
+    mov rsi, [rbx + 8]
+    mov rdx, [r12 + ASTNode.line]
+    call ms_make_free_stmt
+    mov rdi, r12
+    mov rsi, rax
+    call ms_insert_before
+    mov rdi, [rbx]
+    mov rsi, [rbx + 8]
+    mov rdx, ms_n_over
+    mov rcx, r12
+    call ms_note
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
+
 ; memsafe_check_fn: rdi = AST_FN_DECL
 ; ---------------------------------------------------------------------------
 memsafe_check_fn:
@@ -2191,10 +3695,40 @@ memsafe_check_fn:
     mov rbx, rdi
     mov qword [ms_count], 0
     mov qword [ms_depth], 0
+    mov qword [ms_ret_own], 0
+    mov rax, [rbx + ASTNode.child2]
+    mov [ms_cur_body], rax
+    mov qword [ms_ret_gone], 0
     lea rdi, [ms_btab]
     xor eax, eax
     mov ecx, MS_BORROWS * MS_BOR_SIZE / 8
     rep stosq
+    ; parameters this function frees or hands on are tracked like owned pointers
+    push r12
+    mov r12, [rbx + ASTNode.child1]
+.seed:
+    test r12, r12
+    jz .seeded
+    mov rcx, [r12 + ASTNode.val]
+    mov [ms_ps_name], rcx
+    mov rcx, [r12 + ASTNode.val_len]
+    mov [ms_ps_len], rcx
+    mov rdi, [rbx + ASTNode.child2]
+    call ms_ps_list
+    test eax, 1
+    jz .seed_nx
+    mov rdi, [r12 + ASTNode.val]
+    mov rsi, [r12 + ASTNode.val_len]
+    mov rdx, r12
+    call ms_track
+    test rax, rax
+    jz .seed_nx
+    mov qword [rax + 16], MS_CHECKED
+.seed_nx:
+    mov r12, [r12 + ASTNode.next]
+    jmp .seed
+.seeded:
+    pop r12
     mov rdi, [rbx + ASTNode.child2]
     call ms_stmt_list
     test rax, rax

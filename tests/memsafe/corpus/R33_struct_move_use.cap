@@ -1,0 +1,10 @@
+struct S:
+    a: int
+
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    s = S{a: p}
+    x = p[0]
+    return 0

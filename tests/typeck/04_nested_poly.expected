@@ -1,0 +1,14 @@
+<top level>
+fn twice__f(x: float) -> float
+  x: float
+fn twice__i(x: int) -> int
+  x: int
+fn quad__f(x: float) -> float
+  x: float
+fn quad__i(x: int) -> int
+  x: int
+fn main() -> int
+  a: int
+  b: float
+  c: int
+-- fixpoint after 4 pass(es), conflicts: 0

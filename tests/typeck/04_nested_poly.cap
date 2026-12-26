@@ -1,0 +1,11 @@
+fn twice(x):
+    return x * 2
+
+fn quad(x):
+    return twice(twice(x))
+
+fn main():
+    a = quad(3)
+    b = quad(1.5)
+    c = twice(7)
+    return 0

@@ -1,0 +1,8 @@
+<top level>
+fn main() -> int
+  a: int
+  b: int
+  c: float
+  s: str
+  t: str
+-- fixpoint after 2 pass(es), conflicts: 0

@@ -1,0 +1,6 @@
+fn bad(x):
+    free(x)
+    return x
+
+fn main():
+    return 0

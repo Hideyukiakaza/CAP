@@ -119,6 +119,7 @@ global find_symbol_offset, add_symbol, add_symbol_type, find_symbol_entry
 global find_struct_decl, find_struct_field, resolve_field_access
 global fn_sym_init, add_fn_symbol, find_fn_symbol
 
+extern monomorphize_program
 extern malloc_bytes, str_ncmp, str_len, print_err, print_err_bytes, print_err_num, sys_exit, create_ast_node
 
 global print_node_line_suffix
@@ -150,7 +151,7 @@ print_node_line_suffix:
     ret
 extern write_elf64_binary
 extern x86_emit_program, arm_emit_program
-extern memsafe_check_fn
+extern memsafe_check_fn, memsafe_prepare_program, memsafe_fix_mode, ms_nfix
 
 create_code_buf:
     push rbp
@@ -314,6 +315,9 @@ compile_program:
     ; Perform Semantic Checks
     mov rdi, r12
     call semantic_check_program
+    ; Static types + monomorphization on the final (desugared) tree
+    mov rdi, r12
+    call monomorphize_program
 
     ; Dispatch to architecture emitter
     cmp r13, TARGET_ARM64
@@ -892,6 +896,9 @@ semantic_check_program:
 
     mov r14, rdi             ; ast_root
 
+    mov rdi, r14
+    call memsafe_prepare_program
+
     mov rbx, [r14 + ASTNode.child1]
 .sem_fn_loop:
     test rbx, rbx
@@ -909,6 +916,19 @@ semantic_check_program:
     jmp .sem_fn_loop
 
 .sem_done:
+    ; --fix-memory inserted free() calls: check the patched program again with fixing off,
+    ; so any remaining problem is still reported instead of compiled
+    cmp qword [memsafe_fix_mode], 0
+    je .sem_exit
+    cmp qword [ms_nfix], 0
+    je .sem_exit
+    mov qword [memsafe_fix_mode], 0
+    mov qword [ms_nfix], 0
+    mov rdi, r14
+    call memsafe_prepare_program
+    mov rbx, [r14 + ASTNode.child1]
+    jmp .sem_fn_loop
+.sem_exit:
     pop r15
     pop r14
     pop r13

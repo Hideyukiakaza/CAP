@@ -1,0 +1,9 @@
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    p[0] = 5
+    x = p[0]
+    print(x)
+    free(p)
+    return 0

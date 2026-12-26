@@ -1,0 +1,11 @@
+fn bad(x):
+    free(x)
+    y = x[0]
+    return y
+
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    bad(p)
+    return 0

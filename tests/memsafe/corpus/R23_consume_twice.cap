@@ -1,0 +1,11 @@
+fn rel(x):
+    free(x)
+    return 0
+
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    rel(p)
+    rel(p)
+    return 0
