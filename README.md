@@ -1,10 +1,13 @@
-# CAP Programming Language (v0.1.3)
+<p align="center"><img src="docs/logo.png" alt="CAP logo" width="180"></p>
 
-CAP is a compiled systems programming language featuring Python-like syntax, dynamic runtime type tagging, and direct machine code emission into ELF executables without intermediate compiler passes or LLVM.
+# CAP Programming Language (v0.1.4)
+
+CAP is a compiled systems programming language featuring Python-like syntax, dynamic runtime type tagging, and direct machine code emission into ELF executables without intermediate compiler passes or LLVM. It aims for fast compilation and predictable native binaries; it does not claim C-level execution speed (see [Known Limitations](#10-known-limitations-and-roadmap)).
 
 ## Table of Contents
 - [1. Vision and Goals](#1-vision-and-goals)
 - [2. Quick Example](#2-quick-example)
+- [Current Speed](#current-speed)
 - [3. Installation](#3-installation)
 - [4. Using the Compiler](#4-using-the-compiler)
 - [5. Language Reference Summary](#5-language-reference-summary)
@@ -33,10 +36,11 @@ This opens a 400x200 window showing five vertical bars corresponding to the list
 
 **Project Goals (Not Claims):**
 - *Goal:* Achieve high compiler throughput by emitting direct machine code without heavy middle-end IR optimization passes.
+- *Non-goal (today):* Matching C or Rust execution speed. Values carry a runtime type tag, so arithmetic and comparisons pay for tag checks that statically typed languages erase at compile time.
 - *Goal:* Provide seamless inline assembly (`asm:`) with zero compiler frame overhead for OS kernels and drivers.
 - *Goal:* Keep the core toolchain self-contained in pure NASM x86-64 assembly without external C runtime dependencies.
 
-**Current Status:** Release `v0.1.3` (Alpha) targeting Linux x86-64 hosts.
+**Current Status:** Release `v0.1.4` (Alpha) targeting Linux x86-64 hosts.
 
 ---
 
@@ -46,7 +50,7 @@ Small hosted scripts need no `main` wrapper; CAP is not a Python subset.
 
 Source file (`docs/examples/01_hello.cap`):
 ```cap
-print("Hello, CAP v0.1.3!")
+print("Hello, CAP v0.1.4!")
 ```
 
 Compile and run:
@@ -57,14 +61,37 @@ Compile and run:
 
 Actual output:
 ```
-Hello, CAP v0.1.3!
+Hello, CAP v0.1.4!
 ```
 
 *Note:* `fn main():` still works for hosted targets, and is strictly required for freestanding targets (`--freestanding`) and `naked fn main():`.
 
 ---
 
+## Current Speed
+
+Measured December 2026 on an Intel Core i3-6100T (3.20 GHz), Cutefish 1.0, Linux 6.12 x86-64. Lower is better; expect different figures on your machine.
+
+| Benchmark | What it does | CAP | C | Rust |
+|---|---|---|---|---|
+| fib | recursive `fib(35)` | 38 ms | 26 ms | 28 ms |
+| print | 2 million formatted lines to a file | 2725 ms | 2680 ms | 2735 ms |
+| array | 160 million reads of a constant array | 94 ms | 70 ms | 268 ms |
+| loop | 300 million additions with `%` | 472 ms | 361 ms | 401 ms |
+| struct | 3 million struct creations | 4 ms | 3 ms | 6 ms |
+| float | 10 million float additions | 36 ms | 13 ms | 13 ms |
+
+The array result applies to never-modified integer arrays in short constant loops; other code may run slower. Reproduce with `make && python3 bench/run.py` (needs `gcc` and `rustc`).
+
 ## 3. Installation
+
+Linux x86-64, one line:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Hideyukiakaza/CAP/main/install.sh | sh
+```
+
+Needs `git`, `make`, `nasm` and `ld`. Installs to `~/.cap` and links `capc` into `~/.local/bin`.
 
 Detailed guide in [docs/GUIDE.md](docs/GUIDE.md).
 
@@ -98,7 +125,7 @@ capc [-a] [--freestanding|-k] [--boot-thin] [--no-boot-stub] [-o <outfile>] [--d
 - `--no-boot-stub`: Emit bare ELF64 executable with `e_entry` pointing directly at `main()`.
 - `--dump-ast`: Print AST node hierarchy and exit.
 - `--dump-tokens`: Print lexer token stream debug output and exit.
-- `-v` or `--version`: Print `capc 0.1.3` and exit 0.
+- `-v` or `--version`: Print `capc 0.1.4` and exit 0.
 
 ### Reserved Exit Codes
 - `0`: Successful compilation or CLI flag execution.
@@ -266,8 +293,15 @@ Detailed instructions in [docs/PLATFORMS.md](docs/PLATFORMS.md).
 1. **Flow-Insensitive Variable Check:** Variable definition analysis is flow-insensitive; assigning a variable inside a conditional branch marks it as defined across the whole function body.
 2. **QEMU RIP Report on Non-Canonical `ret`:** QEMU's x86_64 CPU model records the target non-canonical address on the `#GP` stack frame upon `ret` to non-canonical space; real hardware behavior is unverified and not guaranteed.
 3. **Freestanding Mode Restricted Builtins:** `print`, `input`, `alloc`, and `free` produce compile-time errors in freestanding mode.
+4. **Dynamic Type Tagging Costs Runtime Speed:** Every value is a (payload, tag) pair, and operators check tags at run time (for example, mixed int/float arithmetic traps with `RuntimeError: type mismatch in arithmetic operation`). CAP has no JIT (as in V8 or PyPy) and no whole-program type erasure (as in Rust or C++), so it cannot consistently match C-level speed. Expect overhead on arithmetic-heavy and tight-loop code; Python-like syntax with C-like speed is not a current goal.
+5. **Minimal Optimizer:** Machine code is emitted directly from the AST, with a few small exceptions on top of the constant folding below: statements after `return`/`break` in the same block are not emitted (both backends); on x86-64, a binary operator whose right operand is a numeric literal or identifier keeps the left operand in `rcx`/`r8` instead of a stack push/pop round trip; and on x86-64, operators whose operands are both provably `int` (literals and expressions built from them) skip the run-time tag dispatch. The parser also folds integer-literal arithmetic (`+ - * / %` on plain decimal literals with non-negative, in-range results) into a single literal, so `2 + 3 * 4` costs nothing at run time. Division by zero and out-of-range results are deliberately left to the runtime. CAP does not perform auto-vectorization, global register allocation, or general dead-code elimination, which mature backends such as LLVM or GCC provide. Avoiding LLVM and any comparable backend is a deliberate design decision from the first version of CAP, so these gaps are accepted trade-offs and not bugs.
+
+### Memory-Safety Diagnostics
+CAP statically enforces Rust-style ownership for `alloc()` pointers (moves, shared `&p` and mutable `&mut p` borrows that end at their last use, no moving or freeing while borrowed, no returning a borrow of a local) and rejects unchecked `alloc()` results, use after free, double free, leaks (function end, early return, loop iteration, overwritten pointer), `alloc(0)`, and `asm:` memory operands that provably address the null page (below `0x1000`), each with a hint. The analysis is intraprocedural and conservative; it covers `alloc()` pointers only (not stack values, struct fields or what callees do with parameters), so it is a lint-level safety net, not a proof of memory safety and not equivalent to Rust's borrow checker. Freestanding mode has no `alloc`/`free`, so there only the `asm:` check applies. See [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
 ### Roadmap (Unpromised Project Directions)
+- Self-contained optimizations that keep the no-LLVM, direct-emission design: eliding tag checks for local variables whose type is provably `int` (needs a per-function assignment analysis or optional type annotations), the same push/pop peephole and tag elision for the ARM64 backend, and a broader peephole pass.
+- A simple linear-scan register allocator in the native emitter, kept separate from any external backend.
 - Native macOS and Windows executable backends.
 - Direct AArch64 host compiler binary.
 - Floating-point arithmetic and full standard library.

@@ -1,0 +1,10 @@
+fn g(n):
+    return n + 1
+
+fn f(n):
+    m = g(n)
+    return n + m
+
+fn main():
+    print(f(3))
+    return 0

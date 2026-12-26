@@ -1,0 +1,10 @@
+a = 3
+print([True, False, a < 5, 1])
+print([[True], [a > 5]])
+x = [True, 2]
+print(x)
+print(f"{True} and {a == 3}")
+print(x[0])
+d = {"a": True, "b": 1, "c": a < 2}
+print(d)
+print([1, "x", True, [False]])

@@ -1,0 +1,11 @@
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    a = &p
+    b = &p
+    z = a
+    z = b
+    c = &p
+    free(p)
+    return 0

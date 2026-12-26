@@ -85,6 +85,7 @@ create_ast_node:
     mov qword [rbx + ASTNode.next], 0
     mov qword [rbx + ASTNode.extra], 0
     mov qword [rbx + ASTNode.line], 0
+    mov qword [rbx + ASTNode.ty], 0
 
     call lexer_peek_token
     test rax, rax

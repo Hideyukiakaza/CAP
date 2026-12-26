@@ -1,0 +1,6 @@
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    arr = [p, 2]
+    return 0

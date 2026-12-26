@@ -1,0 +1,19 @@
+a = 2.5
+b = 3.5
+c = 2.5
+print(a < b)
+print(a > b)
+print(a == c)
+print(a != b)
+print(a != c)
+print(a <= c)
+print(a >= c)
+print(b <= a)
+print(b >= a)
+m = -1.5
+print(m < 0.5)
+x = 0.5
+while x < 2.0:
+    x = x + 0.5
+print(x)
+print(a + b)

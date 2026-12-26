@@ -1,0 +1,17 @@
+/*/ idiv leaves the remainder in rdx; the result must still carry the INT tag
+fn q(n, d):
+    return n / d
+fn local():
+    a = 17
+    b = 5
+    print(a / b)
+    print(-a / b)
+    print(a % b)
+    print(f"{a / b}")
+    c = a / b + 1
+    print(c)
+print(q(17, 5))
+print(q(-17, 5))
+print(q(18, 7))
+print(q(19, 7))
+local()

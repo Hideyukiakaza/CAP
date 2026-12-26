@@ -1,0 +1,9 @@
+fn f():
+    p = alloc(8)
+    if p == 0:
+        return 0
+    r = &p
+    return r
+
+fn main():
+    return 0

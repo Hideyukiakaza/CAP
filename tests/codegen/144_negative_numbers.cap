@@ -1,0 +1,16 @@
+a = -1.5
+b = -2.0 + 0.5
+c = 3.0
+d = -c
+print(a)
+print(b)
+print(d)
+print(-a)
+print(-4)
+n = 7
+print(-n)
+print(a < 0.0)
+print(-70000)
+print(-65535)
+print(-5000000000)
+print(0 - 70000)

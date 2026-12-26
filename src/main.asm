@@ -20,16 +20,18 @@ default rel
 section .data
 s_version:           db "--version", 0
 s_flag_v:            db "-v", 0
-s_version_out:       db "capc 0.1.3", 10, 0
+s_version_out:       db "capc 0.1.4", 10, 0
 s_dump_ast:          db "--dump-ast", 0
 s_dump_tokens:       db "--dump-tokens", 0
+s_dump_types:        db "--dump-types", 0
+s_fix_memory:        db "--fix-memory", 0
 s_flag_a:            db "-a", 0
 s_flag_o:            db "-o", 0
 s_flag_freestanding: db "--freestanding", 0
 s_flag_k:            db "-k", 0
 s_flag_no_boot_stub: db "--no-boot-stub", 0
 s_flag_boot_thin:    db "--boot-thin", 0
-err_usage:           db "Usage: capc [-a] [--freestanding|-k] [--boot-thin] [-o <outfile>] [--dump-ast] <filename.cap>", 10, 0
+err_usage:           db "Usage: capc [-a] [--freestanding|-k] [--boot-thin] [-o <outfile>] [--dump-ast] [--dump-types] [--fix-memory] <filename.cap>", 10, 0
 err_boot_thin:       db "Error: --boot-thin requires --freestanding or -k", 10, 0
 err_open:      db "Error: Could not open source file", 10, 0
 err_read:      db "Error: Could not read source file", 10, 0
@@ -42,11 +44,13 @@ output_filename: resq 1
 target_arch:     resq 1
 dump_ast_mode:   resb 1
 dump_tok_mode:   resb 1
+dump_types_mode: resb 1
 boot_thin_mode:  resb 1
 file_buffer:     resq 1
 file_size:       resq 1
 
 section .text
+extern typecheck_program, dump_types, monomorphize_program, memsafe_fix_mode
 global _start
 extern malloc_init, malloc_bytes, str_cmp, print_err, print_str, sys_open, sys_read, sys_close, sys_exit
 extern tokenize_source, parse_program, dump_ast, dump_tokens_debug
@@ -173,6 +177,24 @@ _start:
 
 .chk_tok:
     mov rdi, rbx
+    mov rsi, s_fix_memory
+    call str_cmp
+    test rax, rax
+    jnz .chk_types
+    mov qword [memsafe_fix_mode], 1
+    jmp .parse_args_loop
+
+.chk_types:
+    mov rdi, rbx
+    mov rsi, s_dump_types
+    call str_cmp
+    test rax, rax
+    jnz .chk_tok2
+    mov byte [dump_types_mode], 1
+    jmp .parse_args_loop
+
+.chk_tok2:
+    mov rdi, rbx
     mov rsi, s_dump_tokens
     call str_cmp
     test rax, rax
@@ -289,6 +311,14 @@ _start:
     call sys_exit
 
 .do_compile:
+    cmp byte [dump_types_mode], 1
+    jne .do_typeck
+    mov rdi, rbx
+    call dump_types
+    mov rdi, 0
+    call sys_exit
+
+.do_typeck:                      ; typecheck now runs in compile_program, after desugaring
     mov rdi, rbx                 ; AST root
     mov rsi, [target_arch]       ; TARGET_X86_64 or TARGET_ARM64
     mov rdx, [output_filename]   ; output path

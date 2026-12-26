@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: 'p' is freed twice (line 6)
+  hint: free each allocation exactly once; 'defer free(p)' right after the null check ties the free to the allocation

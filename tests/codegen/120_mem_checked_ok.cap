@@ -1,0 +1,17 @@
+fn work(n):
+    p = alloc(64)
+    if p == 0:
+        return 1
+    defer free(p)
+    if n > 5:
+        return 99
+    q = alloc(8)
+    if q == 0:
+        return 2
+    free(q)
+    return 100
+
+fn main():
+    print(work(10))
+    print(work(2))
+    return 0

@@ -1,0 +1,8 @@
+fn main():
+    p = alloc(16)
+    if p == 0:
+        return 1
+    q = p + 8
+    free(q)
+    free(p)
+    return 0

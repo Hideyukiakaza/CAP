@@ -1,0 +1,84 @@
+import random,sys,subprocess
+R=random.Random(int(sys.argv[1]))
+PTRS=['p','q']
+HDR="fn rel(x):\n    free(x)\n    return 0\n\nfn peek(x):\n    y = x[0]\n    return 0\n\n"
+# statement kinds: ('alloc',v) ('free',v) ('rel',v) ('peek',v) ('use',v) ('if',[..],[..]|None) ('ret',)
+def gen_block(depth,n):
+    out=[]
+    for _ in range(n):
+        k=R.random()
+        v=R.choice(PTRS)
+        if k<0.22: out.append(('alloc',v))
+        elif k<0.38: out.append(('free',v))
+        elif k<0.50: out.append(('rel',v))
+        elif k<0.62: out.append(('peek',v))
+        elif k<0.72: out.append(('use',v))
+        elif k<0.92 and depth<2:
+            t=gen_block(depth+1,R.randint(1,3))
+            e=gen_block(depth+1,R.randint(1,3)) if R.random()<0.5 else None
+            out.append(('if',t,e))
+        elif k<0.96 and depth>0: out.append(('ret',)); break
+    return out
+def emit(b,ind):
+    L=[]
+    if not b: return [' '*ind+'z = 0']
+    for s in b:
+        pad=" "*ind
+        if s[0]=='alloc':
+            other='q' if s[1]=='p' else 'p'
+            L+= [pad+"%s = alloc(8)"%s[1], pad+"if %s == 0:"%s[1], pad+"    return 1"]
+        elif s[0]=='free': L.append(pad+"free(%s)"%s[1])
+        elif s[0]=='rel': L.append(pad+"rel(%s)"%s[1])
+        elif s[0]=='peek': L.append(pad+"peek(%s)"%s[1])
+        elif s[0]=='use': L.append(pad+"z = %s[0]"%s[1])
+        elif s[0]=='ret': L.append(pad+"return 7")
+        else:
+            L.append(pad+"if c == 1:"); L+=emit(s[1],ind+4)
+            if s[2] is not None:
+                L.append(pad+"else:"); L+=emit(s[2],ind+4)
+    return L
+# model: explore paths; state per var: 'none','owned','gone'. returns (error?)
+class Err(Exception): pass
+def run(b,st,final):
+    # returns list of resulting states (paths) that fall through; raises Err on error; handles ret
+    states=[dict(st)]
+    for s in b:
+        nxt=[]
+        for stt in states:
+            k=s[0]
+            if k=='alloc':
+                v=s[1]
+                if stt[v]=='owned': raise Err("overwrite leak")
+                for o in PTRS:
+                    if o!=v and stt[o]=='owned': raise Err("leak on alloc-failure return")
+                n=dict(stt); n[v]='owned'; nxt.append(n)
+            elif k in('free','rel'):
+                v=s[1]
+                if stt[v]=='gone': raise Err("double free/move")
+                if stt[v]=='none': nxt.append(dict(stt)); continue  # freeing null/unassigned: untracked
+                n=dict(stt); n[v]='gone'; nxt.append(n)
+            elif k in('peek','use'):
+                v=s[1]
+                if stt[v]=='gone': raise Err("use after free")
+                nxt.append(dict(stt))
+            elif k=='ret':
+                for v in PTRS:
+                    if stt[v]=='owned': raise Err("leak on return")
+                # path ends
+            else:
+                for br in (s[1], s[2] if s[2] is not None else []):
+                    nxt+=run(br,stt,final)
+        states=nxt
+    return states
+def verdict(b):
+    try:
+        ends=run(b,{'p':'owned','q':'owned'},True)
+        for e in ends:
+            for v in PTRS:
+                if e[v]=='owned': return "REJECT"
+        return "ACCEPT"
+    except Err: return "REJECT"
+body=gen_block(0,R.randint(2,7))
+src=HDR+"fn main():\n    c = 1\n    p = alloc(8)\n    if p == 0:\n        return 1\n    q = alloc(8)\n    if q == 0:\n        free(p)\n        return 1\n"+"\n".join(emit(body,4))+"\n    return 0\n"
+open(sys.argv[2],'w').write(src)
+print(verdict(body))

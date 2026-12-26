@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: alloc() size must be greater than 0 (line 2)
+  hint: request at least 1 byte, or skip the allocation when the size is 0

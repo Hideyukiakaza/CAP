@@ -1,0 +1,6 @@
+<top level>
+fn main() -> int
+  a: dyn (runtime-decided input)
+  b: dyn (runtime-decided input)
+  c: dyn (runtime-decided input)
+-- fixpoint after 2 pass(es), conflicts: 0

@@ -1,0 +1,8 @@
+fn main():
+    asm:
+        mov rdi, 0x20000
+        mov rax, 5
+        mov [rdi + 8], rax
+        mov rbx, rdi
+        mov [rbx], rax
+    return 0

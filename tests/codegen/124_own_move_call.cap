@@ -1,0 +1,11 @@
+fn take(x):
+    free(x)
+    return 0
+
+fn main():
+    p = alloc(8)
+    if p == 0:
+        return 1
+    take(p)
+    free(p)
+    return 0

@@ -1,0 +1,16 @@
+EXIT: 0
+STDOUT:
+True
+False
+True
+False
+True
+True
+v=True w=True n=3
+2
+4
+True
+yes
+3
+[1, 2]
+STDERR:

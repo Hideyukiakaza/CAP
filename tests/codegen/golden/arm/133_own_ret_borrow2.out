@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: cannot return a borrow of a local pointer (line 6)
+  hint: return the pointer itself (moving ownership) instead of a borrow of it

@@ -1,0 +1,21 @@
+a = 3
+b = 3
+c = 5
+print(a <= b)
+print(a >= b)
+print(a <= c)
+print(c <= a)
+print(a >= c)
+print(c >= a)
+print(a < b)
+print(a > b)
+print(-2 <= -2)
+print(-3 >= -2)
+i = 0
+while i <= 3:
+    print(i)
+    i = i + 1
+n = 10
+while n >= 8:
+    n = n - 1
+print(n)

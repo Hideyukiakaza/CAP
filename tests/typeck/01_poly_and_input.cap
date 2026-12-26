@@ -1,0 +1,9 @@
+fn add(a, b):
+    return a + b
+
+fn main():
+    x = add(1, 2)
+    y = add(1.5, 2.5)
+    n = input("n: ")
+    m = n * 2
+    return 0

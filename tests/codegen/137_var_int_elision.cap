@@ -1,0 +1,26 @@
+fn mixed(p):
+    a = 3
+    b = a * 4 + 1
+    c = 1
+    c = 2.5
+    d = c + 1.5
+    e = p + 1
+    return b
+
+fn count(n):
+    total = 0
+    for i in range(0, n):
+        total = total + i * 2
+    k = 5
+    j = k + total - 1
+    m = j & 255
+    return m
+
+fn main():
+    print(mixed(9))
+    print(count(10))
+    x = 7
+    y = x * x - 3
+    z = y | 1
+    print(z ^ x)
+    return 0

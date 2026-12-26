@@ -1,0 +1,10 @@
+EXIT: 0
+STDOUT:
+line1
+line2
+tab:	end
+quote: "ok"
+slash: \ end
+return:end
+STDERR:
+

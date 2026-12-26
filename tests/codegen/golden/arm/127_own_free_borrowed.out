@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: 'p' cannot be moved or freed while a borrow of it is still in use (line 6)
+  hint: finish using the borrow first (a borrow ends after its last use), then move or free the pointer

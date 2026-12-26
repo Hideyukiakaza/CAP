@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: 'p' may be null: alloc() can fail, and its result is used before being checked (line 3)
+  hint: check the result first, e.g. 'if p == 0:' followed by an early 'return', before dereferencing it

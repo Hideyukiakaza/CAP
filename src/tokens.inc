@@ -56,6 +56,8 @@
 %define KW_IMPORT    18
 %define KW_RANGE     19
 %define KW_NAKED     20
+%define KW_TRUE      21
+%define KW_FALSE     22
 
 struc Token
     .type: resq 1

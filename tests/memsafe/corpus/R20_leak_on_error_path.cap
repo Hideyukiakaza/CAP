@@ -1,0 +1,10 @@
+fn main():
+    a = alloc(8)
+    if a == 0:
+        return 1
+    b = alloc(8)
+    if b == 0:
+        return 2
+    free(a)
+    free(b)
+    return 0

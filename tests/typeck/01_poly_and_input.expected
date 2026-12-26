@@ -1,0 +1,13 @@
+<top level>
+fn add__ff(a: float, b: float) -> float
+  a: float
+  b: float
+fn add__ii(a: int, b: int) -> int
+  a: int
+  b: int
+fn main() -> int
+  x: int
+  y: float
+  n: int
+  m: int
+-- fixpoint after 3 pass(es), conflicts: 0

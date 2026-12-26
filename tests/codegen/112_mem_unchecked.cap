@@ -1,0 +1,5 @@
+fn main():
+    p = alloc(8)
+    x = p[0]
+    free(p)
+    return 0

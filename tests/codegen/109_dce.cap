@@ -1,0 +1,12 @@
+fn f(a):
+    return a + 1
+    print(111)
+    print(222)
+    print(333)
+
+print(f(1))
+for i in range(0, 5):
+    if i == 2:
+        break
+        print(999)
+    print(i)

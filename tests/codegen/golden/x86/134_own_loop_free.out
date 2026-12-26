@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: 'p' is moved or freed inside a loop but allocated outside it (line 7)
+  hint: allocate inside the loop, or 'break' right after the move or free

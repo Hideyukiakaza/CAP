@@ -1,0 +1,2 @@
+COMPILE_ERROR: MemoryError: 'p' cannot be mutably borrowed while another borrow of it is in use (line 8)
+  hint: only one '&mut' borrow, and no shared '&' borrows, may be in use at a time

@@ -1,0 +1,5 @@
+title("Height vs weight")
+xlabel("height (cm)")
+ylabel("weight (kg)")
+scatter([150.5, 160, 165.2, 172, 178.4, 185], [52.1, 58, 61.5, 70.2, 77, 84.3], "sample")
+legend()

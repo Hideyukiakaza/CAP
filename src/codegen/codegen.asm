@@ -26,6 +26,7 @@ endstruc
 
 section .data
 err_no_main: db "NameError: main function not found", 10, 0
+err_code_too_big: db "CompileError: generated code exceeds the 64 MB code buffer limit", 10, 0
 err_freestanding_no_main: db "SyntaxError: freestanding targets require 'fn main()' or 'naked fn main()' (line 1)", 10, 0
 s_main_name: db "main", 0
 s_zero_str: db "0", 0
@@ -71,15 +72,57 @@ s_builtin_write:    db "write", 0
 s_builtin_window:   db "window", 0
 s_builtin_bars:     db "bars", 0
 
+; Chart builtins: len, mode, name (padded to 10). Mode is handed to the runtime
+; stub in esi: 0 bars, 1 line, 2 area, 3 scatter, 4 step, 5 stem, 6 hist,
+; 7 pie, 8 donut, 9 box, 10 barh; 20.. figure configuration (title, xlabel,
+; ylabel, legend, grid, xlim, ylim, xticks, figsize, show, clf, savefig).
+%macro CHARTENT 2
+    %strlen %%l %1
+    db %%l, %2, %1
+    times 10 - %%l db 0
+%endmacro
+chart_table:
+    CHARTENT "bars", 0
+    CHARTENT "bar", 0
+    CHARTENT "barh", 10
+    CHARTENT "line", 1
+    CHARTENT "plot", 1
+    CHARTENT "area", 2
+    CHARTENT "scatter", 3
+    CHARTENT "step", 4
+    CHARTENT "stem", 5
+    CHARTENT "hist", 6
+    CHARTENT "histogram", 6
+    CHARTENT "pie", 7
+    CHARTENT "donut", 8
+    CHARTENT "box", 9
+    CHARTENT "boxplot", 9
+    CHARTENT "title", 20
+    CHARTENT "xlabel", 21
+    CHARTENT "ylabel", 22
+    CHARTENT "legend", 23
+    CHARTENT "grid", 24
+    CHARTENT "xlim", 25
+    CHARTENT "ylim", 26
+    CHARTENT "xticks", 27
+    CHARTENT "figsize", 28
+    CHARTENT "show", 29
+    CHARTENT "clf", 30
+    CHARTENT "savefig", 31
+    db 0
+
 section .text
 global compile_program
+%define CODE_BUF_CAP 64 * 1024 * 1024
 global create_code_buf, emit_byte, emit_dword, emit_qword, emit_bytes, patch_dword
 global find_symbol_offset, add_symbol, add_symbol_type, find_symbol_entry
 global find_struct_decl, find_struct_field, resolve_field_access
 global fn_sym_init, add_fn_symbol, find_fn_symbol
 
+extern monomorphize_program
 extern malloc_bytes, str_ncmp, str_len, print_err, print_err_bytes, print_err_num, sys_exit, create_ast_node
 
+global print_node_line_suffix
 print_node_line_suffix:
     push rbp
     mov rbp, rsp
@@ -108,6 +151,7 @@ print_node_line_suffix:
     ret
 extern write_elf64_binary
 extern x86_emit_program, arm_emit_program
+extern memsafe_check_fn, memsafe_prepare_program, memsafe_fix_mode, ms_nfix
 
 create_code_buf:
     push rbp
@@ -119,10 +163,10 @@ create_code_buf:
     call malloc_bytes
     mov rbx, rax
 
-    mov rdi, 1024 * 1024     ; 1 MB buffer
+    mov rdi, CODE_BUF_CAP    ; virtual reservation; untouched pages cost nothing
     call malloc_bytes
     mov [rbx + CodeBuf.ptr], rax
-    mov qword [rbx + CodeBuf.cap], 1024 * 1024
+    mov qword [rbx + CodeBuf.cap], CODE_BUF_CAP
     mov qword [rbx + CodeBuf.len], 0
 
     mov rax, rbx
@@ -133,8 +177,10 @@ create_code_buf:
 
 emit_byte:
     push rbx
-    mov rbx, [rdi + CodeBuf.ptr]
-    add rbx, [rdi + CodeBuf.len]
+    mov rbx, [rdi + CodeBuf.len]
+    cmp rbx, [rdi + CodeBuf.cap]
+    jae emit_overflow
+    add rbx, [rdi + CodeBuf.ptr]
     mov [rbx], sil
     inc qword [rdi + CodeBuf.len]
     pop rbx
@@ -142,6 +188,10 @@ emit_byte:
 
 emit_dword:
     push rbx
+    mov rbx, [rdi + CodeBuf.len]
+    add rbx, 4
+    cmp rbx, [rdi + CodeBuf.cap]
+    ja emit_overflow
     mov rbx, [rdi + CodeBuf.ptr]
     add rbx, [rdi + CodeBuf.len]
     mov [rbx], esi
@@ -151,12 +201,23 @@ emit_dword:
 
 emit_qword:
     push rbx
+    mov rbx, [rdi + CodeBuf.len]
+    add rbx, 8
+    cmp rbx, [rdi + CodeBuf.cap]
+    ja emit_overflow
     mov rbx, [rdi + CodeBuf.ptr]
     add rbx, [rdi + CodeBuf.len]
     mov [rbx], rsi
     add qword [rdi + CodeBuf.len], 8
     pop rbx
     ret
+
+; The code buffer is full: fail cleanly instead of writing past its end.
+emit_overflow:
+    mov rsi, err_code_too_big
+    call print_err
+    mov rdi, 1
+    call sys_exit
 
 emit_bytes:
     push rbp
@@ -254,6 +315,9 @@ compile_program:
     ; Perform Semantic Checks
     mov rdi, r12
     call semantic_check_program
+    ; Static types + monomorphization on the final (desugared) tree
+    mov rdi, r12
+    call monomorphize_program
 
     ; Dispatch to architecture emitter
     cmp r13, TARGET_ARM64
@@ -832,6 +896,9 @@ semantic_check_program:
 
     mov r14, rdi             ; ast_root
 
+    mov rdi, r14
+    call memsafe_prepare_program
+
     mov rbx, [r14 + ASTNode.child1]
 .sem_fn_loop:
     test rbx, rbx
@@ -849,6 +916,19 @@ semantic_check_program:
     jmp .sem_fn_loop
 
 .sem_done:
+    ; --fix-memory inserted free() calls: check the patched program again with fixing off,
+    ; so any remaining problem is still reported instead of compiled
+    cmp qword [memsafe_fix_mode], 0
+    je .sem_exit
+    cmp qword [ms_nfix], 0
+    je .sem_exit
+    mov qword [memsafe_fix_mode], 0
+    mov qword [ms_nfix], 0
+    mov rdi, r14
+    call memsafe_prepare_program
+    mov rbx, [r14 + ASTNode.child1]
+    jmp .sem_fn_loop
+.sem_exit:
     pop r15
     pop r14
     pop r13
@@ -895,6 +975,11 @@ semantic_check_fn:
     mov rsi, [r13 + ASTNode.child2]
     call semantic_check_stmts
 
+    cmp qword [in_naked_fn], 1
+    je .skip_memsafe
+    mov rdi, r13
+    call memsafe_check_fn
+.skip_memsafe:
     mov qword [in_naked_fn], 0
 
     pop r15
@@ -1626,6 +1711,12 @@ is_freestanding_restricted:
     test rax, rax
     jnz .r_yes
 
+    mov rdi, rbx
+    mov rdx, r12
+    call chart_lookup
+    test rax, rax
+    jnz .r_yes
+
     xor rax, rax
     pop r12
     pop rbx
@@ -1693,6 +1784,12 @@ is_builtin_name:
     test rax, rax
     jnz .b_yes
 
+    mov rdi, rbx
+    mov rdx, r12
+    call chart_lookup
+    test rax, rax
+    jnz .b_yes
+
     xor rax, rax
     pop r12
     pop rbx
@@ -1700,6 +1797,42 @@ is_builtin_name:
 
 .b_yes:
     mov rax, 1
+    pop r12
+    pop rbx
+    ret
+
+global chart_lookup
+; rdi = name ptr, rdx = name length -> rax = mode + 1, or 0 if not a chart builtin.
+chart_lookup:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rdx
+    lea r13, [rel chart_table]
+.cl_loop:
+    movzx eax, byte [r13]
+    test eax, eax
+    jz .cl_none
+    cmp rax, r12
+    jne .cl_next
+    mov rdi, rbx
+    lea rsi, [r13 + 2]
+    mov rdx, r12
+    call str_ncmp
+    test rax, rax
+    jz .cl_hit
+.cl_next:
+    add r13, 12
+    jmp .cl_loop
+.cl_none:
+    xor eax, eax
+    jmp .cl_out
+.cl_hit:
+    movzx eax, byte [r13 + 1]
+    inc eax
+.cl_out:
+    pop r13
     pop r12
     pop rbx
     ret

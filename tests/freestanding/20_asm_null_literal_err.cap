@@ -1,0 +1,4 @@
+fn main():
+    asm:
+        mov rax, [0x10]
+    return 0

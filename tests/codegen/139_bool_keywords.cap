@@ -1,0 +1,20 @@
+n = 0
+while true:
+    print("hi there!!!")
+    n = n + 1
+    if n == 3:
+        break
+ok = True
+bad = False
+print(ok)
+print(bad)
+if ok:
+    print("yes")
+if bad:
+    print("no")
+else:
+    print("else")
+for i in range(0, 5):
+    if i == 2:
+        print(i)
+print(True + 1)
