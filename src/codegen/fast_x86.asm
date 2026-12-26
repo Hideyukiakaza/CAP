@@ -1403,10 +1403,41 @@ fx_gen_float:
 .bin:
     mov rdi, [rbx + ASTNode.child1]
     call fx_gen_float
-    FXB 0x50
     mov rdi, [rbx + ASTNode.child2]
+    mov rax, [rdi + ASTNode.type]
+    cmp rax, AST_IDENT
+    je .rvar
+    cmp rax, AST_BIN_OP
+    je .rtree
+    ; literal right side: load it straight into rcx, no stack round trip
+    mov rax, [rdi + ASTNode.val]
+    mov rcx, [rdi + ASTNode.val_len]
+    mov rdi, rax
+    call parse_float_literal
+    push rax
+    FXB 0x48, 0xB9
+    mov rdi, [rsp]
+    call fx_dw
+    pop rdi
+    shr rdi, 32
+    call fx_dw
+    jmp .ready
+.rvar:
+    mov rsi, [rdi + ASTNode.val_len]
+    mov rdi, [rdi + ASTNode.val]
+    call fx_find_var
+    push rax
+    FXB 0x4C, 0x89              ; mov rcx, var
+    pop rax
+    lea esi, [rax*8 + 0xE1]
+    call fx_b
+    jmp .ready
+.rtree:
+    FXB 0x50
     call fx_gen_float
-    FXB 0x48, 0x89, 0xC1, 0x58, 0x66, 0x48, 0x0F, 0x6E, 0xC0, 0x66, 0x48, 0x0F, 0x6E, 0xC9, 0xF2, 0x0F
+    FXB 0x48, 0x89, 0xC1, 0x58
+.ready:
+    FXB 0x66, 0x48, 0x0F, 0x6E, 0xC0, 0x66, 0x48, 0x0F, 0x6E, 0xC9, 0xF2, 0x0F
     mov rax, [rbx + ASTNode.val]
     mov sil, 0x58
     cmp byte [rax], '+'
