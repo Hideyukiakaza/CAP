@@ -590,7 +590,8 @@ arm_emit_stmt:
     jz .done
 
     mov rax, [r12 + ASTNode.type]
-
+    cmp rax, AST_ELSE
+    je  .s_block
     cmp rax, AST_BLOCK
     je .s_block
     cmp rax, AST_VAR_DECL
